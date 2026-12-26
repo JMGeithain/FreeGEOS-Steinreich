@@ -1,4 +1,4 @@
-STEINREICH 1.0 FÜR FREEGEOS
+STEINREICH 1.1 FÜR FREEGEOS
 ===========================
 
 Spiel mit Zahlensteinen nach Art von Rummy: Gruppen und Folgen legen,
@@ -21,6 +21,7 @@ BEDIENUNG
   R, N oder F2                         Statistik, neues Spiel
   T, G, V                              Töne, Leben am Bach, volle Fenstergröße
 
-GEOS.INI  [Steinreich]  Spielstand, Statistik, Namen, Optionen
+USERDATA\STEINR.DAT     Spielstand, Statistik und Namen
+GEOS.INI  [Steinreich]  Optionen
 
 2026 (c) by Möllerjaner - Johannes Möller, Syhra

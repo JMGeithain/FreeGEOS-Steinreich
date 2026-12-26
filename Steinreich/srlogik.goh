@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
  *  DATEI:     srlogik.goh  -  Spielablauf, Computer, Eingaben
  *
  *  Eine Runde laeuft durch diese Abschnitte (sPhase):
@@ -88,15 +88,6 @@ IsMine(byte c)
     word i;
     for (i = 0; i < sStart.handN; i++) if (sStart.hand[i] == c) return TRUE;
     return FALSE;
-}
-
-/* Datenblock lesen. RUECKGABE: TRUE = da und genau so gross */
-static Boolean
-ReadBlock(const char *key, void *buf, word size)
-{
-    word got = 0;
-    /* InitFileReadDataBuffer gibt FALSE zurueck, wenn der Eintrag da ist */
-    return !InitFileReadDataBuffer(INI_CAT, key, buf, size, &got) && got == size;
 }
 
 /* Tisch und Hand des Menschen merken und zuruecklegen */
@@ -365,7 +356,7 @@ GameOver(void)
     sGame.running = FALSE;
     sStat.games++;
     if (sGame.winner == 0) sStat.wins++;
-    InitFileWriteData(INI_CAT, "Statistik", &sStat, sizeof(sStat));
+    WriteBlock("Statistik", &sStat, sizeof(sStat));
     Confetti();
     animal[sGame.winner].joy = 400;
     Snd(SND_WIN);
@@ -538,7 +529,7 @@ NewGame(void)
 /***********************************************************************
  *              ResumeGame
  ***********************************************************************
- * ZWECK:       Angefangenes Spiel aus der GEOS.INI fortsetzen.
+ * ZWECK:       Angefangenes Spiel aus STEINR.DAT fortsetzen.
  * RUECKGABE:   FALSE = es gibt keins, oder der Eintrag passt nicht
  ***********************************************************************/
 static Boolean
@@ -577,7 +568,7 @@ ResumeGame(void)
     return TRUE;
 }
 
-/* Spielstand fuer die GEOS.INI zurechtmachen: Ein angefangener Zug des
+/* Spielstand fuer STEINR.DAT zurechtmachen: Ein angefangener Zug des
  * Menschen beginnt beim naechsten Start von vorn. */
 static void
 PackGame(void)

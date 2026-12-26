@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
  *  DATEI:     steinr.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
  *
  *  Spiel mit Zahlensteinen nach Art von Rummy, fuer einen Menschen und ein
@@ -42,6 +42,8 @@
 #include <string.h>
 #include <input.h>
 #include <initfile.h>
+#include <thread.h>
+#include <file.h>
 #include <sound.h>
 #include "srasm.h"
 
@@ -51,6 +53,7 @@
 
 #define HELP_FILE   "Steinreich Hilfe"    /* USERDATA\HELP */
 #define INI_CAT     "Steinreich"          /* Abschnitt in GEOS.INI */
+#define DAT_FILE    "STEINR.DAT"            /* Spielstand usw. in USERDATA */
 
 #define MIN_W       600         /* kleinstes Spielfeld */
 #define MIN_H       402
@@ -139,6 +142,8 @@
 #define SND_ROCK    15
 #define SND_WIN     16
 #define NUM_SND     17
+
+@include "datei.goh"            /* ReadBlock, WriteBlock: Daten in DAT_FILE */
 
 /***********************************************************************
  *              Klassen
@@ -329,7 +334,7 @@
     HINT_MINIMUM_SIZE = { SST_PIXELS | 200, 0, 0 };     /* ganzer Titel */
 }
 @object GenGlyphClass SRAboutLine1 = { GI_visMoniker = "Steinreich"; }
-@object GenGlyphClass SRAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass SRAboutLine2 = { GI_visMoniker = "Version 1.1"; }
 @object GenGlyphClass SRAboutLogoGlyph = { GI_visMoniker = list { @SRAboutLogo }; }
 @object GenGlyphClass SRAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass SRAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
@@ -896,7 +901,7 @@ DefaultSetup(void)
     }
 }
 
-/* Passt der Eintrag aus der GEOS.INI? */
+/* Passt der Eintrag aus STEINR.DAT? */
 static Boolean
 SetupOk(void)
 {
@@ -967,7 +972,7 @@ SetupOk(void)
     StopTimer();
     SoundExit();
     PackGame();
-    InitFileWriteData(INI_CAT, "Partie", &sGame, sizeof(sGame));
+    WriteBlock("Partie", &sGame, sizeof(sGame));
     InitFileWriteInteger(INI_CAT, "Optionen", sOpts);
     InitFileWriteInteger(INI_CAT, "Ordnung", sSort);
     InitFileWriteInteger(INI_CAT, "Farben", sRgb);
@@ -1296,7 +1301,7 @@ DialogState(word num)
     sSetup.level = (byte) @call SRLevelList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
     sSetup.goal = (byte) @call SRGoalList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
     if (!SetupOk()) sSetup.num = sSetup.goal = 3;
-    InitFileWriteData(INI_CAT, "Spieler", &sSetup, sizeof(sSetup));
+    WriteBlock("Spieler", &sSetup, sizeof(sSetup));
     NewGame();
     KEYS_BACK;
     WakeUp();
@@ -1367,7 +1372,7 @@ DialogState(word num)
 @method SRFieldClass, MSG_SRF_CLEAR_STAT
 {
     memset(&sStat, 0, sizeof(sStat));
-    InitFileWriteData(INI_CAT, "Statistik", &sStat, sizeof(sStat));
+    WriteBlock("Statistik", &sStat, sizeof(sStat));
     InitFileCommit();
     if (sPanel == PN_STAT) sPanelNew = TRUE;
     WakeUp();

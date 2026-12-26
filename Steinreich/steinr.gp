@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+#  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
 #  DATEI:     steinr.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################
@@ -85,6 +85,7 @@ resource SideCode     code read-only shared
 resource MoveCode     code read-only shared
 resource LogicCode    code read-only shared
 resource HumanCode    code read-only shared
+resource DatCode      code read-only shared
 
 export SRContentClass
 export SRFieldClass

@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
  *  DATEI:     srasm.h  -  kleine Assembler-Funktionen fuer Watcom
  *
  *  In diesen Schleifen steckt fast die ganze Rechenzeit beim

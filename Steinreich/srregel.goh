@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
  *  DATEI:     srregel.goh  -  Steine, Regeln, Computergegner
  *
  *  Nur Regeln, keine Grafik: tools/pruefe_regel.c uebersetzt diese Datei
@@ -43,7 +43,7 @@
 #define LV_MID      1
 #define LV_HARD     2
 
-/* ---------- Spielstand; steht so auch in der GEOS.INI ---------- */
+/* ---------- Spielstand; steht so auch in STEINR.DAT ---------- */
 
 #define NAME_LEN    12
 typedef struct {

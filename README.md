@@ -57,8 +57,7 @@ Der Strich unter einem Stein zeigt, wer ihn zuletzt gelegt hat. Rot heißt: Dies
 Reihe stimmt noch nicht.
 
 Ein angefangenes Spiel wird beim Beenden gesichert und beim nächsten Start
-fortgesetzt; ein halber Zug beginnt dann von vorn. Alles steht in `GEOS.INI`
-unter `[Steinreich]`.
+fortgesetzt; ein halber Zug beginnt dann von vorn. Spielstand, Statistik und Namen stehen in `USERDATA\STEINR.DAT`, die Optionen in `GEOS.INI` unter `[Steinreich]`.
 
 ## Quelltext
 
@@ -74,6 +73,7 @@ unter `[Steinreich]`.
 | `srton.goh` | Klänge |
 | `srdaten.goh` | Farben und Bilder; erzeugt von `tools/make_daten.py` |
 | `sricon.goh` | Programmsymbol; erzeugt von `tools/make_icon.py` |
+| `datei.goh` | Datenblöcke in `USERDATA\STEINR.DAT`; in mehreren Programmen gleich |
 
 Alle Texte liegen in Ressourcen und lassen sich im ResEdit übersetzen. Schrift
 ist die Systemschrift. Kennung `STRE`, Hersteller-ID 16506.
@@ -96,5 +96,11 @@ FreeGEOS CI-latest (Dezember 2026) unter DOSBox: 1024 x 768 mit 64K Farben,
 Fehlerprüf-Kernel. Der Ton ist noch nicht angehört. `tools/pruefe_regel.c` lässt
 die Computergegner auf dem PC ganze Runden austragen und zählt dabei jeden Stein
 nach.
+
+## Änderungen
+
+- 1.1: Spielstand, Statistik und Namen stehen nicht mehr in der `GEOS.INI`, sondern in `USERDATA\STEINR.DAT`. Die
+  `GEOS.INI` darf höchstens 25 000 Bytes groß werden, sonst startet FreeGEOS nicht.
+  Alte Einträge ziehen beim ersten Start von selbst um.
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0
