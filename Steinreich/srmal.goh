@@ -305,6 +305,12 @@ DrawFlying(byte c, sword cx, sword cy, word size, byte ang, word face, sword hig
     word    oW;
     const byte *dark;
 
+    /* Der Stein wird einmal gerade und gross in einen eigenen
+     * Block gemalt und von dort gedreht, gewendet und verkleinert
+     * uebertragen. sTmpKey merkt, welcher Stein und welche Seite
+     * schon drinstehen; die verdeckte Seite ist fuer alle gleich
+     * (key 0x100). Zum Malen wird das Ziel kurz umgebogen (cvP
+     * und Freunde sichern und wiederherstellen). */
     if (!sTmp) {
         sTmp = MemAlloc(w * h, HF_SWAPABLE, 0);
         if (!sTmp) return;
@@ -343,6 +349,11 @@ DrawFlying(byte c, sword cx, sword cy, word size, byte ang, word face, sword hig
     vh = h << 7;
     dark = SHADE(DIM3);
 
+    /* Zwei Durchgaenge ueber dasselbe gedrehte Rechteck: erst
+     * der Schatten, versetzt und abgedunkelt, dann der Stein.
+     * u/v laufen in 1/128 Punkten durch das Steinbild; Punkte
+     * ausserhalb oder durchsichtige (0) bleiben stehen, ab 8 ist
+     * es eine Farbe, 1..7 sind Abdunkelungsstufen des Bildes. */
     for (pass = 0; pass < 2; pass++) {          /* 0 Schatten, 1 Stein */
         x = pass ? cx : cx + Z(2) + high / 3;
         y = pass ? cy : cy + Z(3) + high;

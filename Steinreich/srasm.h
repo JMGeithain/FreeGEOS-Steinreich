@@ -9,6 +9,10 @@
  ***********************************************************************/
 
 /* n Bytes ab d mit v fuellen; pair = v * 0x101 */
+/* Register: es:di Ziel, ax Farbe doppelt, cx Zahl der Punkte.
+ * Erst wortweise fuellen (shr cx,1; rep stosw), der Restbit-
+ * Ueberschuss aus dem Schieben entscheidet ueber das letzte
+ * Byte (adc cx,cx; rep stosb). */
 extern void FillPair(byte *d, word pair, word n);
 #pragma aux FillPair =          \
     "shr cx,1"                  \
@@ -21,6 +25,10 @@ extern void FillPair(byte *d, word pair, word n);
 /* Tischtuch: n Punkte ab d aus der 256 Bytes langen Zeile tex, ab Spalte x;
  * am Ende der Zeile geht es vorn weiter. base = erste Farbe der Reihe.
  * n muss groesser als 0 sein. */
+/* Register: es:di Ziel, dx:si Texturzeile, bx Spalte in der Zeile
+ * (bl laeuft von selbst um, weil die Zeile 256 Bytes lang ist),
+ * ah Grundfarbe, cx Punkte. ds wird gerettet und auf die Textur
+ * gesetzt, weil lodsb-artige Zugriffe ds benutzen. */
 extern void WoodRun(byte *d, const byte *tex, word x, byte base, word n);
 #pragma aux WoodRun =           \
     "push ds"                   \
@@ -52,6 +60,11 @@ extern void MapRun(byte *d, const byte *tab, word n);
 
 /* n Punkte eines Bildes nach d: 0 laesst den Untergrund stehen, 1 .. 7
  * dunkelt ihn ab oder hellt ihn auf (tab = SHADE(0)), sonst Farbe. n > 0 */
+/* Der schwierigste Fall: Werte 1..7 dunkeln den Untergrund ab.
+ * Dafuer muss kurz auf die Abdunkelungstabelle (in einem
+ * anderen Segment) zugegriffen werden, ohne Bildzeiger (ds:si)
+ * und Ziel zu verlieren - daher das Sichern von bx und ds in
+ * der Schleife. 0 laesst den Punkt stehen (skip). */
 extern void SpriteRun(byte *d, const byte *s, word n, const byte *tab);
 #pragma aux SpriteRun =         \
     "push ds"                   \
@@ -86,6 +99,10 @@ extern void SpriteRun(byte *d, const byte *s, word n, const byte *tab);
 
 /* n Vierergruppen ab d mit vier Tabellen umrechnen, die ab tab
  * hintereinander liegen: fuer das Raster aus 4 x 4 Punkten */
+/* Vier Punkte, vier Tabellen: bh zaehlt die Zeile im 4x4-Raster
+ * hoch und wird am Ende um 3 zurueckgesetzt, damit die naechste
+ * Vierergruppe wieder mit der ersten Tabelle beginnt. Die
+ * Tabellen liegen hintereinander, xlatb nimmt ds:bx als Basis. */
 extern void MixRun(byte *d, const byte *tab, word n);
 #pragma aux MixRun =            \
     "push ds"                   \

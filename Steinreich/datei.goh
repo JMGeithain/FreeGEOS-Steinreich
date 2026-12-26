@@ -44,6 +44,11 @@ DatOpen(Boolean write)
     FileHandle fh = NullHandle;
     word       i;
 
+    /* In USERDATA wechseln, oeffnen, und den alten Ordner auf
+     * jeden Fall wiederherstellen (FilePopDir), auch wenn das
+     * Oeffnen fehlschlaegt. Zum Schreiben wird die Datei notfalls
+     * angelegt, aber nie geleert (NO_TRUNCATE), weil andere
+     * Bloecke darin stehen bleiben muessen. */
     FilePushDir();
     FileSetStandardPath(SP_USER_DATA);
     for (i = 0; !fh && i < DAT_TRIES; i++) {
@@ -77,6 +82,10 @@ static MemHandle
 DatLoad(FileHandle fh, word more, word *len)
 {
     dword     size = FileSize(fh);
+    /* Zu grosse Dateien gelten als unbrauchbar (len bleibt 0),
+     * ebenso solche ohne DAT_MAGIC am Anfang. Der Speicher wird
+     * trotzdem angelegt, mit more Bytes Platz dahinter, damit
+     * WriteBlock gleich darin arbeiten kann. */
     word      n = (size > DAT_MAX) ? 0 : (word) size;
     MemHandle mem = MemAlloc(n + more + 1, HF_SWAPABLE, 0);
     byte     *p;
@@ -137,6 +146,11 @@ WriteBlock(const char *name, const void *data, word size)
             memcpy(p, DAT_MAGIC, 4);
             len = 4;
         }
+        /* Alten Block gleichen Namens herausschneiden, neuen
+         * hinten anhaengen, dann die ganze Datei in einem Stueck
+         * zurueckschreiben und auf die neue Laenge kuerzen. So
+         * bleibt die Datei immer ein gueltiges Ganzes, auch wenn
+         * ein Block kleiner geworden ist. */
         pos = DatFind(p, &len, name);
         if (pos < len) {                /* alten Block herausnehmen */
             old = sizeof(DatHead) + ((DatHead *) (p + pos))->size;

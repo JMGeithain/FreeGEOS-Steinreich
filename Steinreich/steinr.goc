@@ -1307,6 +1307,10 @@ DialogState(word num)
     WakeUp();
 }
 
+/* Die Menuepunkte unten sind duenne Huellen: Sie rufen dieselbe
+ * Funktion wie Knopf oder Taste, geben die Tastatur ans Spielfeld
+ * zurueck (KEYS_BACK) und wecken die Uhr (WakeUp), falls sie
+ * stand. Die eigentliche Arbeit steht in srlogik.goh. */
 @method SRFieldClass, MSG_SRF_DONE
 {
     HumanDone();

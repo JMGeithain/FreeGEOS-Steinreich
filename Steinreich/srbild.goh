@@ -74,6 +74,9 @@ PaintRack(void)
     }
 }
 
+/* Beutel mit Zahl der Steine darin; eingedrueckt (sBagT), solange
+ * ausgeteilt oder gezogen wird. Goldener Rahmen, wenn der Tipp
+ * sagt: Zieh einen Stein (sGlowBag, pulsierend mit sPulse). */
 static void
 PaintBag(void)
 {
@@ -92,6 +95,10 @@ PaintBag(void)
  *              Rechtecke der beweglichen Dinge
  ***********************************************************************/
 
+/* Rechteck, das ein Stein auf dem Bild einnimmt, mit Schatten und
+ * Strich darunter. Fliegend ist er gedreht und groesser, darum
+ * ein grosszuegigeres Rechteck - es muss nur alles abdecken, was
+ * neu gezeichnet werden muss, nicht genau passen. */
 static void
 CardRect(const Card *k, Box *b)
 {
@@ -205,6 +212,8 @@ PaintCard(byte c)
     }
 }
 
+/* Gesicht eines Spielers, Bild nach Spieler und Miene
+ * (SP_PORT + p*4 + mood), um die Huepfhoehe angehoben. */
 static void
 PaintFace(word p)
 {
@@ -243,6 +252,11 @@ PaintBits(void)
     }
 }
 
+/* Den Tisch in das Stueck malen, von unten nach oben: Tuch,
+ * Spielflaeche, Mitspieler, Bank, Beutel, Zielflaeche beim
+ * Ziehen, liegende Steine, Gesichter, fliegende Steine und
+ * zuletzt die an der Maus. Alles ausserhalb des Stuecks
+ * (IN_CANVAS) wird uebersprungen, das spart die meiste Arbeit. */
 static void
 PaintTable(void)
 {
@@ -290,6 +304,9 @@ PaintTable(void)
     for (i = 0; i < sDragN; i++) PaintCard(sDragL[i]);
 }
 
+/* Bachbild, darauf Glitzern, Tiere mit ihren Tuermen, der
+ * fallende Turmstein und die Libelle. Die Reihenfolge ist die
+ * Malreihenfolge; Tuerme stehen neben, nicht vor den Tieren. */
 static void
 PaintBach(void)
 {
@@ -362,6 +379,9 @@ ComposePart(sword l, sword t, sword r, sword b, Boolean table)
     MemUnlock(sArt);
 }
 
+/* Ein Rechteck kann Tisch und Bach zugleich treffen; es wird an
+ * der Grenze bW geteilt und jede Haelfte fuer sich gesetzt,
+ * weil beide Bereiche verschieden gemalt werden. */
 static void
 Compose(sword l, sword t, sword r, sword b)
 {
@@ -507,6 +527,12 @@ CheckThings(Boolean report)
     Bit  *c;
     Box   b;
 
+    /* Alte und neue Stelle melden: Was auf dem Bild stand (old),
+     * muss uebermalt werden, was jetzt steht, muss erscheinen.
+     * Bei report = FALSE (alles wird neu) wird nur der neue Stand
+     * gemerkt, ohne Rechtecke zu sammeln. Dasselbe Muster gilt
+     * unten fuer Gesichter, Tiere, Zaehler, Turmstein, Libelle,
+     * Glitzern und Funken. */
     for (i = 0; i < NUM_CARDS; i++) {
         k = &card[i];
         if (!k->dirty && report) continue;
@@ -592,6 +618,10 @@ DrawChanges(void)
     curGs = @call SRField::MSG_VIS_VUP_CREATE_GSTATE();
     if (!curGs) return;
     GrApplyTranslation(curGs, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    /* Zwei Wege: sFull zeichnet alles neu (Fenster, Groesse,
+     * Farbwechsel), sonst nur die gesammelten Rechtecke und die
+     * geaenderten Teile der Seitentafel. Die Tafel wird dabei
+     * ausgespart (ComposeAround) und fuer sich gezeichnet. */
     if (sFull) {
         CheckThings(FALSE);
         sSide = SIDE_ALL;

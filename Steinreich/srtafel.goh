@@ -353,6 +353,11 @@ StatLine(sword y, optr text, word v)
     TDraw(AT_RIGHT, pnr - Z(24), y);
 }
 
+/* Die Tafel ueber dem Tisch, je nach sPanel: Begruessung mit den
+ * Regeln in fuenf Zeilen, Runden- und Spielende mit Platzierung
+ * (PlaceOf, Gleichstand teilt den Platz), oder Statistik. Ein
+ * Klick schliesst sie (PressAt), was danach geschieht, steht in
+ * ClosePanel. */
 static void
 PaintPanel(void)
 {

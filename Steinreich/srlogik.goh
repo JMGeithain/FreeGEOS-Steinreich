@@ -58,6 +58,9 @@ Refuse(optr text)
 static void
 SetPanel(byte kind)
 {
+/* Tafel zeigen (PN_...) oder schliessen (PN_NONE). sPanelNew sagt
+ * DrawChanges, dass sie neu gezeichnet beziehungsweise die Flaeche
+ * darunter wiederhergestellt werden muss. */
     sPanel = kind;
     sPanelNew = TRUE;
     sSide |= SIDE_BTN;
@@ -182,6 +185,11 @@ MarkBoard(void)
     byte    c;
     Card   *q;
 
+    /* Ablauf: Reihen frisch suchen, jedem Stein ein Kennzeichen
+     * geben (1 gueltig, 2 ungueltig), dann die Kennzeichen der
+     * Steine angleichen. So wird nur neu gezeichnet, wenn sich
+     * ein Strich wirklich aendert. Selbst gelegte Steine des
+     * Menschen bekommen seine Farbe (by = 1). */
     ScanBoard();
     memset(flag, 0, sizeof(flag));
     for (i = 0; i < mN; i++) {
@@ -214,6 +222,10 @@ NewPoints(Boolean *mixed)
     for (i = 0; i < mN; i++) {
         mine = 0;
         for (k = 0; k < mLen[i]; k++) if (IsMine(sGame.board[mAt[i] + k])) mine++;
+        /* Nur Reihen ganz aus eigenen Steinen zaehlen fuer die
+         * Erstauslage. Ein eigener Stein an fremder Reihe ist
+         * 'mixed' und vorher verboten; die Punkte zaehlen dann
+         * gar nicht, auch wenn die Reihe gueltig waere. */
         if (mine == mLen[i]) sum += mVal[i];
         else if (mine) *mixed = TRUE;
     }
@@ -284,6 +296,10 @@ DealAnimated(void)
     sGame.cur = sGame.first;
     SetPhase(PH_DEAL);
     Arrange();
+    /* DealCards hat schon ausgeteilt; hier wird nur die Flug-
+     * reihenfolge festgelegt: reihum, jeder Stein startet etwas
+     * spaeter (negatives t = Verzoegerung, siehe StepCard).
+     * sBagT haelt den Beutel so lange eingedrueckt. */
     for (i = 0; i < DEAL_NUM; i++) {
         for (p = 0; p < sGame.num; p++) card[sGame.hand[p][i]].t = -(sword) (n++ * 3 / 2);
     }
@@ -331,6 +347,9 @@ EndRound(Boolean empty)
     sGame.did = FALSE;
     sRockP = sGame.winner;                      /* faellt erst in PH_ROCK */
     sRockGo = FALSE;
+    /* Der Startspieler wechselt jede Runde, damit nicht immer
+     * derselbe den Vorteil des ersten Zuges hat. ScoreRound hat
+     * Gewinner, Punkte und Turmstein schon verbucht. */
     sGame.first = (byte) ((sGame.first + 1) % sGame.num);
     for (k = 0; k < sGame.num; k++) if (k != sGame.winner) sum += sGame.plus[k];
     if (!sGame.winner) {
@@ -352,6 +371,9 @@ EndRound(Boolean empty)
 static void
 GameOver(void)
 {
+/* Spiel ganz zu Ende, der Turm ist voll. Die Statistik wird sofort
+ * gesichert, nicht erst beim Beenden. Das Schliessen der Tafel
+ * PN_OVER startet ueber ClosePanel ein neues Spiel. */
     sMode = M_OVER;
     sGame.running = FALSE;
     sStat.games++;
@@ -385,6 +407,10 @@ EndTurn(Boolean laid)
             EndRound(FALSE);
             return;
         }
+    /* Nichts gelegt: einen Stein ziehen, wenn Beutel und Hand es
+     * hergeben. Die Hand des Menschen wird nur bei eingestellter
+     * Ordnung (sSort) neu sortiert; sonst kommt der Stein hinten
+     * dazu und wird als sNew markiert, damit er auffindbar ist. */
     } else if (sGame.pileN && sGame.handN[p] < MAX_HAND) {
         sGame.passes = 0;
         c = sGame.pile[--sGame.pileN];
@@ -444,6 +470,9 @@ ComputerStep(void)
     word p = sGame.cur, lv = sGame.level, r;
     word wait = (sOpts & OPT_QUICK) ? 5 : 16;
 
+    /* Der Computer wartet, bis alle Steine liegen, und dann noch
+     * eine Pause (wait, bei OPT_QUICK kuerzer), damit der Mensch
+     * jeden Schritt mit den Augen verfolgen kann. */
     if (CardsMoving()) return;
     if (sWait < wait) {
         sWait++;
@@ -540,6 +569,10 @@ ResumeGame(void)
     byte c;
 
     if (!ReadBlock("Partie", &sGame, sizeof(sGame))) return FALSE;
+    /* Ein gesicherter Spielstand wird misstrauisch geprueft:
+     * Fassung, Spielerzahl, wer dran ist, Staerke und Ziel
+     * muessen plausibel sein. Im Zweifel ein neues Spiel statt
+     * eines Absturzes. Zwischen zwei Runden wird neu ausgeteilt. */
     if (sGame.version != GAME_VERSION || !sGame.running || sGame.num < 2 || sGame.num > MAX_PL ||
         sGame.cur >= sGame.num || sGame.first >= sGame.num || sGame.level > LV_HARD ||
         !sGame.goal || sGame.goal > TOWER_MAX || sGame.winner >= sGame.num) return FALSE;
@@ -554,6 +587,11 @@ ResumeGame(void)
     }
 
     /* Jeder Stein muss genau einmal da sein */
+    /* Jeder der 106 Steine muss genau einmal vorkommen, im
+     * Beutel, in einer Hand oder auf dem Tisch; COUNT bricht bei
+     * doppelten oder unmoeglichen Steinen sofort ab. Danach
+     * muessen alle Reihen gueltig sein. Erst dann beginnt der
+     * gespeicherte Zug von vorn (BeginTurn). */
     if (sGame.pileN > NUM_CARDS) return FALSE;
     memset(seen, 0, sizeof(seen));
 #define COUNT(x)    { c = (x); if (c >= NUM_CARDS || seen[c]++) return FALSE; n++; }
@@ -573,6 +611,9 @@ ResumeGame(void)
 static void
 PackGame(void)
 {
+    /* Ein halbfertiger Zug des Menschen wird nicht gesichert:
+     * Der Tisch geht auf den Zuganfang zurueck, damit beim
+     * naechsten Start keine ungueltigen Reihen im Stand stehen. */
     if (sPhase == PH_PLAY && !sGame.cur) PutSnap(&sStart);
     sGame.phase = (sPhase == PH_DEAL) ? PH_PLAY : sPhase;
     if (sGame.tower[sGame.winner] >= sGame.goal) sGame.running = FALSE;
@@ -644,6 +685,11 @@ GiveHint(void)
         Refuse(@StrRot);
         return;
     }
+    /* Schon Gelegtes zaehlt mit: ctNeed sagt BestHand, wie viele
+     * Punkte zur Erstauslage noch fehlen, und wird danach wieder
+     * auf den vollen Wert gesetzt. Findet BestHand nichts und
+     * darf angebaut werden, sucht Step() am Tisch weiter
+     * (HINT_SEARCH, in kleinen Stuecken). */
     pts = NewPoints(&mixed);
     ctNeed = (pts < FIRST_PTS) ? FIRST_PTS - pts : 0;
     pts = BestHand(0, FALSE);
@@ -671,6 +717,9 @@ Step(void)
 
     if (sQuiet) sQuiet--;
     sPhaseT++;
+    /* Erst alles Bewegliche einen Schritt weiter; das laeuft auch
+     * bei offener Tafel und nach Spielende. Der Spielablauf
+     * darunter wartet dagegen, solange eine Tafel offen ist. */
     for (i = 0; i < NUM_CARDS; i++) StepCard(&card[i]);
     StepFaces();
     StepBits();
@@ -713,6 +762,9 @@ Step(void)
             sRockGo = TRUE;
         }
         break;
+    /* Erst wenn der Turmstein gefallen ist und das Tier nicht
+     * mehr jubelt, geht es weiter: Spielende oder Rundentafel,
+     * deren Schliessen die naechste Runde einlaeutet. */
     case PH_ROCK:
         if (sRockP != NO_CARD || animal[sGame.winner].joy) break;
         sSide |= SIDE_ROWS;
@@ -755,6 +807,10 @@ HandAt(sword x, sword y)
 static word
 CellAt(sword x, sword y)
 {
+    /* Aus Bildpunkten wird ein Feld: relativ zur Tischecke, dann
+     * durch die Feldgroesse geteilt. Wenige Punkte daneben werden
+     * geduldet und auf den Rand gerundet. Die halbe Hoehen-
+     * differenz rueckt die Zeile auf die Mitte der Steine. */
     sword c = x - tabL, r = y - tabT + (cellH - bigH) / 2;
 
     if (c < -Z(6) || r < -Z(4)) return NO_CARD;
@@ -773,6 +829,9 @@ PushUndo(void)
 {
     word i;
 
+    /* Rueckgaengig-Stapel fester Groesse: Ist er voll, faellt der
+     * aelteste Schritt heraus. Gesichert wird der ganze Tisch mit
+     * Hand (Snap), nicht die einzelne Aenderung. */
     if (sUndoN == UNDO_MAX) {
         for (i = 1; i < UNDO_MAX; i++) sUndo[i - 1] = sUndo[i];
         sUndoN--;
@@ -809,6 +868,9 @@ PutAt(const byte *list, word n, word at, word split)
     static byte row[COLS + MAX_DRAG];
     word i, a, e, len, row0, free;
 
+    /* Einfacher Fall zuerst: Steine ragen nicht ueber den Tisch
+     * und alle Zielfelder sind frei. Erst wenn etwas im Weg
+     * liegt, beginnt das Einfuegen unten. */
     if (at % COLS + n > COLS) at -= at % COLS + n - COLS;
     for (i = 0; i < n && sGame.board[at + i] == NO_CARD; i++) ;
     if (i == n) {
@@ -817,6 +879,11 @@ PutAt(const byte *list, word n, word at, word split)
     }
 
     /* Einfuegen: split liegt in oder am Ende einer Reihe */
+    /* Einfuegen: Die Reihe um split wird in row[] zusammengesetzt
+     * (Anfang, neue Steine, Rest) und als Ganzes neu hingelegt.
+     * split wird in die Reihe hineingezwungen, falls der Klick
+     * knapp daneben lag. Zu lang fuer eine Zeile: NO_CARD, der
+     * Aufrufer nimmt dann alles zurueck. */
     row0 = split / COLS * COLS;
     if (split / COLS == at / COLS && sGame.board[split] != NO_CARD) a = RowAround(split, &len);
     else if (split && sGame.board[split - 1] != NO_CARD) {
@@ -833,6 +900,10 @@ PutAt(const byte *list, word n, word at, word split)
     for (i = a; i < e; i++) sGame.board[i] = NO_CARD;
     len += n;
     /* moeglichst nach rechts wachsen, sonst nach links, sonst umziehen */
+    /* Die gewachsene Reihe braucht n Felder mehr. Gesucht wird
+     * die Stelle naechst der alten: erst nach rechts wachsen,
+     * dann weiter links anfangen, sonst an eine freie Stelle
+     * umziehen (FindSpace). */
     for (free = 0; free <= n; free++) {
         if (a - row0 >= free && CanPlace(a - free, len, 1)) break;
     }
@@ -890,6 +961,10 @@ HumanPut(const byte *list, word n, word at, word split)
     word    i;
     Boolean mixed = FALSE;
 
+    /* Erst den Stand sichern, dann Steine herausnehmen und neu
+     * hinlegen. Geht es nicht (kein Platz, oder vor der Erst-
+     * auslage an fremder Reihe), wird der gesicherte Stand
+     * wiederhergestellt - kein halb gelegter Zug bleibt liegen. */
     PushUndo();
     for (i = 0; i < n; i++) Lift(list[i]);
     at = PutAt(list, n, at, split);
@@ -923,6 +998,10 @@ AutoPut(const byte *list, word n)
     word i, k, len, at;
 
     for (i = 0; i < n; i++) t[i] = list[i];
+    /* Automatisch legen: erst als eigene Reihe (Normalize ordnet
+     * Folgen, Kaefer in die Luecken), dann an jede Tischreihe, an
+     * die die Steine als Ganzes passen. Die eigene Herkunftsreihe
+     * wird uebersprungen, Anbauen vor der Erstauslage verboten. */
     Normalize(t, n);
     if (MeldValue(t, n)) {                      /* schon fuer sich eine Reihe */
         at = FindSpace(n);
@@ -966,6 +1045,10 @@ HumanTake(const byte *list, word n, word to)
         return;
     }
     for (i = 0; i < n && HandPos(list[i]) != NO_CARD; i++) ;
+    /* Nur ein Stein vom Tisch ist ein Schritt fuer 'Zurueck';
+     * reines Umordnen der Hand zaehlt nicht, schaltet aber die
+     * automatische Ordnung ab. Die Einfuegestelle to wird
+     * korrigiert, wenn Steine vor ihr herausgenommen werden. */
     if (i < n) PushUndo();                      /* Umordnen der Hand zaehlt nicht */
     else sSort = SORT_NONE;                     /* ... aber ab jetzt ordnet er */
     for (i = 0; i < n; i++) {
@@ -984,6 +1067,9 @@ HumanTake(const byte *list, word n, word to)
 static Boolean
 BtnCan(word i)
 {
+    /* 'Fertig' nur nach Legen, 'Ziehen' nur ohne Legen, verglichen
+     * mit der Hand am Zuganfang. Dieselbe Auskunft steuert Knopf-
+     * farbe, Maus und Tastatur, damit sie nie auseinanderlaufen. */
     Boolean mine = (sMode == M_GAME && !sPanel && sGame.cur == 0 && sPhase == PH_PLAY);
 
     switch (i) {
@@ -1021,6 +1107,9 @@ HumanDone(void)
     if (!HumanTurn()) return;
     ScanBoard();
     pts = NewPoints(&mixed);
+    /* Ablehnungen in verstaendlicher Reihenfolge: nichts gelegt,
+     * ungueltige Reihen, dann die Regeln der Erstauslage. Erst
+     * wenn alles stimmt, gibt EndTurn weiter. */
     if (sGame.handN[0] >= sStart.handN) Refuse(@StrErstLegen);
     else if (!BoardOk()) Refuse(@StrRot);
     else if (!sGame.out[0] && mixed) Refuse(@StrErstDann);
@@ -1048,6 +1137,9 @@ HumanDraw(void)
         return;
     }
     /* nur umgebaut, aber nichts gelegt: Tisch wie vorher */
+    /* Nur umgebaut, aber nichts gelegt, und dann ziehen: Der
+     * Tisch geht auf den Zuganfang zurueck, Umbauen allein ist
+     * kein Zug. EndTurn zieht dann oder passt. */
     memcpy(sGame.board, sStart.board, CELLS);
     ClearHint();
     ClearSel();
@@ -1135,6 +1227,10 @@ PressAt(sword x, sword y)
     Box  b;
 
     sDownCard = NO_CARD;
+    /* Knoepfe der Seitentafel: Druck wird gemerkt und erst beim
+     * Loslassen ausgewertet, wie bei echten GEOS-Knoepfen.
+     * Rueckgabe TRUE: Maus festhalten, damit das Loslassen auch
+     * ausserhalb des Fensters ankommt. */
     if (x >= bW && y >= bachB) {
         for (i = 0; i < NUM_BTN; i++) {
             BtnRect(i, &b);
@@ -1190,6 +1286,10 @@ PressAt(sword x, sword y)
 static word
 DropCell(void)
 {
+    /* Der angefasste Stein ist nicht unbedingt der erste der
+     * Reihe (sDragI); das Zielfeld wird entsprechend verschoben
+     * und am Zeilenrand festgehalten. Ueber der Bank ist kein
+     * Tischfeld mehr, dort faellt er auf die Hand zurueck. */
     const Card *k = &card[sDrag];
     word at = CellAt(PIX(k->x), PIX(k->y)), x;
 
@@ -1226,6 +1326,10 @@ MoveTo(sword x, sword y)
 
     if (sDownCard != NO_CARD) {
         if (sDrag == NO_CARD) {
+        /* Weniger als drei Punkte ist noch ein Klick. Darueber
+         * beginnt das Ziehen: Ausgewaehlte kommen alle mit, sonst
+         * nur dieser Stein. sGrabX/sGrabY merken die Griffstelle,
+         * damit der Stein nicht unter der Maus wegspringt. */
             if (dx < Z(3) && dx > -Z(3) && dy < Z(3) && dy > -Z(3)) return;
             c = sDownCard;
             if (card[c].onTable && !MayMove((byte) c)) {
@@ -1281,6 +1385,8 @@ DropDragged(void)
     sword x = PIX(card[sDrag].x), y = PIX(card[sDrag].y), step, l;
     Box   b;
 
+    /* Linke Feldhaelfte: davor einfuegen, rechte: dahinter
+     * (split). PutAt macht daraus das eigentliche Einfuegen. */
     split = at;
     if (at != NO_CARD) {                        /* rechte Haelfte: dahinter */
         i = CellAt(x, y);
@@ -1348,6 +1454,9 @@ ReleaseAt(sword x, sword y)
     }
 
     /* nur geklickt */
+    /* Doppelklick auf denselben Stein: automatisch an die
+     * passende Stelle legen (AutoPut). Einfacher Klick waehlt nur
+     * aus oder legt eine Hand-Auswahl an die angeklickte Reihe. */
     if (c == sLastCard && now - sLastClick < DOUBLE_TICKS && HumanTurn()) {
         sLastCard = NO_CARD;                    /* Doppelklick: passt er wo? */
         if (card[c].onTable && !MayMove(c)) return;
@@ -1443,6 +1552,10 @@ Busy(void)
 {
     word i;
 
+    /* Erst alles, was ein neues Bild braucht, dann Funken,
+     * Huepfen, fliegende Steine, Computerzug und Tipp-Suche.
+     * Bleibt nur Pulsieren oder Leben am Bach, reicht der
+     * langsame Takt; sonst darf die Uhr ganz stehen. */
     if (sFull || sSide || sPanelNew || sBagT || sFlyFast) return 2;
     for (i = 0; i < NUM_BITS; i++) if (bits[i].kind || bits[i].shown) return 2;
     for (i = 0; i < sGame.num; i++) if (face[i].hop || animal[i].joy) return 2;

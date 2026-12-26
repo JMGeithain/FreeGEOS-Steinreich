@@ -71,6 +71,10 @@ RackRow(sword *step)
     word n = sGame.handN[0], per = (word) (rackR - rackL) / (word) cellW;
 
     *step = cellW;
+    /* Passen die Steine in zwei Reihen nicht nebeneinander,
+     * ruecken sie enger zusammen und ueberlappen sich; step wird
+     * dann kleiner als ein Stein breit. Der rechte Stein liegt
+     * oben, darum sucht HandAt von hinten. */
     if (n > 2 * per) {                          /* enger stellen */
         per = (n + 1) / 2;
         *step = (rackR - rackL - bigW) / (sword) (per - 1);
@@ -102,6 +106,9 @@ static sword
 Glide(sword a, sword b, word t, word d)
 {
     sdword p = (sdword) t * 256 / d;
+    /* Sanfte Beschleunigung und Abbremsung (smoothstep) in
+     * Festkomma: p laeuft 0..256, die Formel macht daraus eine
+     * S-Kurve. Keine Gleitkommarechnung, alles ganzzahlig. */
     p = p * p / 256 * (768 - 2 * p) / 256;
     return a + (sword) ((sdword) (b - a) * p / 256);
 }
@@ -146,6 +153,11 @@ Send(byte c, sword x, sword y, Boolean big, Boolean up, Boolean hide)
     x = FIX(x);
     y = FIX(y);
     k->hide = (byte) hide;
+    /* Schon am Ziel oder schon dorthin unterwegs: nichts tun.
+     * Das macht Arrange billig, es darf nach jeder Aenderung
+     * alle Steine neu einordnen, nur wirklich bewegte fliegen.
+     * Ein unsichtbarer Stein, der im Beutel bleiben soll, wird
+     * ohne Flug an sein Ziel gesetzt. */
     if (k->tx == x && k->ty == y && k->tsize == size && k->tface == face) {
         if (!k->moving && k->show == hide) {
             k->show = !hide;
@@ -178,6 +190,10 @@ Send(byte c, sword x, sword y, Boolean big, Boolean up, Boolean hide)
     if (dx < 0) dx = -dx;
     if (dy < 0) dy = -dy;
     /* kurze Wege: nur ruecken, nicht fliegen */
+    /* Kurze Wege in gleicher Groesse und Lage sind nur ein
+     * Ruecken (slide, ohne Bogen und Drehung), alles andere ist
+     * ein Flug mit Hoehe und Drehung. Dauer und Hoehe sind
+     * Erfahrungswerte; OPT_QUICK verkuerzt die Dauer. */
     k->slide = (size == k->ssize && face == k->sface && dy < Z(20));
     k->dur = k->slide ? 7 : 14;
     if (sOpts & OPT_QUICK) k->dur = k->slide ? 5 : 8;
@@ -201,6 +217,10 @@ Arrange(void)
     byte  c;
     Box   b;
 
+    /* Zeichenreihenfolge von unten nach oben: Beutel, Tisch,
+     * Mitspieler, eigene Hand. Was spaeter kommt, liegt oben.
+     * Jeder Stein bekommt sein Ziel aus dem Spielstand; Send
+     * entscheidet, ob er dorthin fliegen muss. */
     orderN = 0;
     BagBox(&b);
     for (i = 0; i < sGame.pileN; i++) {
@@ -262,6 +282,9 @@ StepCard(Card *k)
 
     if (!k->moving) return;
     k->t++;
+    /* Negatives t heisst warten: So starten Austeilen und Legen
+     * gestaffelt, ohne dass es dafuer eine eigene Warteliste
+     * braucht. Am Ziel setzt Settle den Stein endgueltig. */
     if (k->t <= 0) return;                      /* wartet noch */
     t = (word) k->t;
     if (t == 1 && !k->slide) SndSoft(SND_CARD);
@@ -329,6 +352,9 @@ Confetti(void)
     }
 }
 
+/* Funken steigen kurz auf und gehen aus (turn zaehlt das Alter,
+ * spin die Lebensdauer); Konfetti faellt schaukelnd (Wave) und
+ * dreht sich, bis es unten aus dem Bild ist. */
 static void
 StepBits(void)
 {
@@ -446,6 +472,10 @@ FallPos(sword *x, sword *y)
     } else *y -= Arc(Z(5), sRockT - FALL_STEPS, FALL_ALL - FALL_STEPS);
 }
 
+/* Der neue Turmstein faellt (FallPos) und federt einmal nach;
+ * beim Aufsetzen (FALL_STEPS) Funken, Ton und Jubel. Erst nach
+ * FALL_ALL gehoert er fest zum Turm (sRockP = NO_CARD), vorher
+ * zaehlt TowerSeen ihn noch nicht mit. */
 static void
 StepRock(void)
 {
@@ -554,6 +584,10 @@ Layout(void)
     sLaidH = H;
     i = sz;
     /* der groesste Massstab, bei dem das Raster und alles andere passt */
+    /* Groesster Massstab, bei dem Tischraster und alles andere
+     * noch ins Fenster passen; sz 4, 3 oder 2 heisst 2fach,
+     * 1,5fach, 1fach. Wechselt er, passt der zwischengespeicherte
+     * Steinblock nicht mehr und wird freigegeben (CanvasFree). */
     for (sz = 4; sz > 2; sz--) {
         if (W - Z(BACH_W) - 8 >= COLS * (Z(22) + 1) && H >= ROWS * Z(32) + Z(39 + 71 + 8)) break;
     }
@@ -565,6 +599,10 @@ Layout(void)
     smallH = SPRH(SP_SMALL);
     smallSize = (word) smallW * 256 / (word) bigW;
 
+    /* Die Grenze zwischen Tisch und Bach wird auf ein Vielfaches
+     * von 8 gerundet, weil die Zeichenstuecke so breit sein
+     * muessen (siehe ComposePart). Der Tisch bekommt den Rest,
+     * die Bank unten, die Mitspieler oben, dazwischen die Reihen. */
     bW = (W - Z(BACH_W)) & ~7;
     bachB = Z(BACH_H);
 
