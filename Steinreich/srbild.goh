@@ -1,0 +1,625 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  DATEI:     srbild.goh  -  der Tisch, der Bach und was darauf ist
+ *
+ *  Je Bild werden zuerst alle geaenderten Rechtecke gesammelt (Dirty);
+ *  sich ueberschneidende werden dabei zusammengefasst. Danach wird jedes
+ *  einmal im Speicher zusammengesetzt (Compose, srmal.goh) und gezeigt.
+ *
+ *  Es gibt zwei Bereiche: links der Tisch (0 .. bW) in voller Hoehe,
+ *  rechts oben der Bach (bW .. W, bis bachB). Darunter liegt die
+ *  Seitentafel; die zeichnet GEOS direkt (srtafel.goh), wegen der Schrift.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("DrawCode")
+
+#define IN_CANVAS(box) \
+    OVERLAP((box)->l, (box)->t, (box)->r, (box)->b, cvL, cvT, cvR, cvB)
+
+/***********************************************************************
+ *              Tisch, Bank, Beutel
+ ***********************************************************************/
+
+/* Ist Spieler p gerade am Zug? */
+static Boolean
+OnTurn(word p)
+{
+    return sMode == M_GAME && sPhase == PH_PLAY && p == sGame.cur;
+}
+
+/* Streifen eines Mitspielers: flache Mulde im Tuch; wer dran ist, hat einen
+ * goldenen Rand */
+static void
+PaintOpp(word p)
+{
+    Box   b;
+    sword e = Z(1);
+
+    OppBox(p, &b);
+    if (!IN_CANVAS(&b)) return;
+    ShadeBox(b.l + e, b.t + e, b.r - e, b.b - e, DIM2);
+    ShadeBox(b.l + e, b.t + e, b.r - e, b.t + 2 * e, DIM2);     /* Schattenkante */
+    if (OnTurn(p)) FrameBox(b.l + e, b.t + e, b.r - e, b.b - e, e, (byte) (C_GOLD + 4));
+    DrawCount(sGame.handN[p], b.r - Z(12), (b.t + b.b) / 2);
+}
+
+/* Bank des Menschen: zwei Leisten aus Holz, auf denen die Steine stehen */
+static void
+PaintRack(void)
+{
+    word  i;
+    sword l = rackL - Z(3), r = rackR + Z(3), t, b, e = Z(1);
+    Box   a;
+
+    a.l = l;
+    a.t = rackT;
+    a.r = r + Z(2);
+    a.b = rackT + rackH + Z(2);
+    if (!IN_CANVAS(&a)) return;
+    ShadeBox(l + Z(2), rackT + Z(2), r + Z(2), rackT + rackH + Z(2), DIM3);
+    FillBox(l, rackT, r, rackT + rackH, C_RACK);
+    if (OnTurn(0)) FrameBox(l + e, rackT + e, r - e, rackT + rackH - e, e, (byte) (C_GOLD + 4));
+    for (i = 0; i < 2; i++) {
+        t = rackT + e + (sword) i * (bigH + Z(3));
+        b = t + bigH + Z(6);
+        FillBox(l + e, t, r - e, b, C_RACK + 2);            /* Rueckwand */
+        FillBox(l + e, t, r - e, t + e, C_RACK + 1);
+        FillBox(l + e, t + Z(9), r - e, t + Z(9) + 1, C_RACK + 3);      /* Maserung */
+        FillBox(l + e, t + Z(17), r - e, t + Z(17) + 1, C_RACK + 1);
+        FillBox(l + e, t + Z(22), r - e, t + Z(22) + 1, C_RACK + 3);
+        FillBox(l + e, b - Z(4), r - e, b - Z(3), C_RACK + 7);          /* Leiste */
+        FillBox(l + e, b - Z(3), r - e, b, C_RACK + 5);
+    }
+}
+
+static void
+PaintBag(void)
+{
+    Box b;
+
+    BagBox(&b);
+    if (!OVERLAP(b.l - Z(3), b.t - Z(3), b.r + Z(3), b.b + Z(3), cvL, cvT, cvR, cvB)) return;
+    if (sGlowBag) {
+        FrameBox(b.l + Z(1), b.t + Z(1), b.r - Z(1), b.b - Z(1), Z(2), (byte) (C_GOLD + 2 + sPulse));
+    }
+    DrawSprite(SP_BAG + (sBagT != 0), b.l, b.t);
+    DrawCount(sGame.pileN, (b.l + b.r) / 2, b.t + Z(sBagT ? 34 : 33));
+}
+
+/***********************************************************************
+ *              Rechtecke der beweglichen Dinge
+ ***********************************************************************/
+
+static void
+CardRect(const Card *k, Box *b)
+{
+    sword w, h, x = PIX(k->x), y = PIX(k->y);
+
+    if (k->moving) {                            /* gedreht, mit Schatten */
+        w = (sword) ((dword) bigW * k->size / 512) + Z(6);
+        h = (sword) ((dword) bigH * k->size / 512) + Z(4);
+        b->l = x - w;
+        b->t = y - k->high - h;
+        b->r = x + w + Z(2) + k->high / 3;
+        b->b = y + h + Z(4);
+        return;
+    }
+    w = (k->size == 256) ? bigW : smallW;
+    h = (k->size == 256) ? bigH : smallH;
+    b->l = x - w / 2;
+    b->t = y - h / 2;
+    b->r = b->l + w + Z(2) + 1;                 /* Schatten, farbiger Strich */
+    b->b = b->t + h + Z(3);
+}
+
+static void
+FaceRect(word p, Box *b)
+{
+    PortBox(p, b);
+    b->t -= Z(5);                               /* Huepfen */
+}
+
+static void
+AnimalRect(word p, Box *b)
+{
+    sword x, y;
+
+    AnimalPos(p, &x, &y);
+    b->l = x - SPRW(SP_ANIM) / 2;
+    b->t = y - SPRH(SP_ANIM) - Z(6);
+    b->r = b->l + SPRW(SP_ANIM);
+    b->b = y + 1;
+}
+
+/* Welches Bild hat der fallende Stein? */
+static word
+RockNr(void)
+{
+    word n = sGame.tower[sRockP] - 1;
+    return (n >= TOWER_MAX) ? TOWER_MAX - 1 : n;
+}
+
+/* Rechteck eines Turmsteins, Mitte unten bei x, y */
+static void
+RockRect(word i, sword x, sword y, Box *b)
+{
+    b->l = x - SPRW(SP_ROCK + i) / 2;
+    b->t = y - SPRH(SP_ROCK + i);
+    b->r = b->l + SPRW(SP_ROCK + i);
+    b->b = y;
+}
+
+static void
+FlyRect(Box *b)
+{
+    b->l = PIX(sFlyX) - SPRW(SP_FLY) / 2;
+    b->t = PIX(sFlyY) - SPRH(SP_FLY) / 2;
+    b->r = b->l + SPRW(SP_FLY);
+    b->b = b->t + SPRH(SP_FLY);
+}
+
+static void
+GlintRect(const Glint *g, Box *b)
+{
+    b->l = bW + Z(glintX[g->spot]) - SPRW(SP_GLINT) / 2;
+    b->t = Z(glintY[g->spot]);
+    b->r = b->l + SPRW(SP_GLINT);
+    b->b = b->t + SPRH(SP_GLINT);
+}
+
+static void
+BitRect(const Bit *c, Box *b)
+{
+    b->l = PIX(c->x);
+    b->t = PIX(c->y);
+    b->r = b->l + ((c->kind == BIT_STAR) ? SPRW(SP_STAR) : Z(6));
+    b->b = b->t + ((c->kind == BIT_STAR) ? SPRH(SP_STAR) : Z(6));
+}
+
+/***********************************************************************
+ *              Alles in das Stueck malen
+ ***********************************************************************/
+
+/* Liegender Stein mit kleinem Schatten rechts und unten */
+static void
+PaintCard(byte c)
+{
+    const Card *k = &card[c];
+    Boolean big = (k->size == 256);
+    sword   w = big ? bigW : smallW, h = big ? bigH : smallH;
+    sword   x = PIX(k->x) - w / 2, y = PIX(k->y) - h / 2, e = Z(1);
+
+    ShadeBox(x + Z(2), y + h, x + w, y + h + e, DIM3);
+    ShadeBox(x + w, y + Z(2), x + w + e, y + h + e, DIM3);
+    DrawCard(c, x, y, big, k->face == 256);
+    if (!big || k->drag) return;
+    /* Strich darunter: rot = Reihe stimmt nicht, sonst wer ihn legte */
+    if (k->bad || k->by) {
+        FillBox(x + 1, y + h, x + w, y + h + Z(2), k->bad ? C_WRONG : (byte) (C_SEAT + k->by - 1));
+    }
+    if (k->hint || (k->sel && k->onTable)) {
+        FrameBox(x + Z(2), y + Z(2), x + w - Z(2), y + h - Z(3), Z(2),
+                 (byte) (C_GOLD + (k->hint ? 2 + sPulse : 2)));
+    }
+}
+
+static void
+PaintFace(word p)
+{
+    const Face *f = &face[p];
+    Box  b;
+
+    FaceRect(p, &b);
+    if (!IN_CANVAS(&b)) return;
+    PortBox(p, &b);
+    DrawSprite(SP_PORT + p * 4 + f->mood, b.l, b.t - f->up);
+}
+
+static void
+PaintBits(void)
+{
+    const Bit *c;
+    Box   b;
+    word  q;
+    sword h;
+
+    for (c = bits; c < bits + NUM_BITS; c++) {
+        if (!c->kind) continue;
+        BitRect(c, &b);
+        if (!IN_CANVAS(&b)) continue;
+        if (c->kind == BIT_STAR) {
+            if (c->turn < 8) continue;          /* leuchtet noch nicht */
+            q = c->turn - 8;                    /* klein, gross, klein */
+            if (q > 2 && c->turn + 4 < c->spin) DrawSprite(SP_STAR, b.l, b.t);
+            else DrawSprite(SP_STAR + 1, b.l + Z(2), b.t + Z(2));
+            continue;
+        }
+        h = Z(1) + Wave(c->turn, Z(4));         /* Konfetti dreht sich */
+        if (h < 1) h = 1;
+        FillBox(b.l, b.t + (Z(6) - h) / 2, b.l + Z(5), b.t + (Z(6) + h) / 2,
+                (byte) (C_SEAT + c->col));
+    }
+}
+
+static void
+PaintTable(void)
+{
+    word  i, p;
+    sword e = Z(1);
+    Box   b;
+    const Card *k;
+
+    WoodBox(cvL, cvT, cvR, cvB);
+    /* Spielflaeche: etwas heller, mit feinem Rand */
+    b.l = tabL - Z(2);
+    b.t = tabT - Z(1);
+    b.r = tabL + COLS * cellW + Z(1);
+    b.b = tabT + (ROWS - 1) * cellH + bigH + Z(2);
+    ShadeBox(b.l, b.t, b.r, b.b, LIT1);
+    ShadeBox(b.l - e, b.t - e, b.r + e, b.t, DIM2);
+    ShadeBox(b.l - e, b.t, b.l, b.b, DIM2);
+    ShadeBox(b.l - e, b.b, b.r + e, b.b + e, LIT2);
+    for (p = 1; p < sGame.num; p++) PaintOpp(p);
+    PaintRack();
+    PaintBag();
+    if (sDropAt != NO_CARD) {                   /* hierhin faellt der Stein */
+        CellBox(sDropAt, sDragN, &b);
+        ShadeBox(b.l, b.t, b.r, b.b, DIM2);
+        FrameBox(b.l + e, b.t + e, b.r - e, b.b - e, e, (byte) (C_GOLD + 4));
+    }
+    for (i = 0; i < orderN; i++) {              /* was liegt */
+        k = &card[order[i]];
+        if (!k->show || k->moving || k->drag) continue;
+        CardRect(k, &b);
+        if (IN_CANVAS(&b)) PaintCard(order[i]);
+    }
+    for (p = 0; p < sGame.num; p++) PaintFace(p);
+    for (i = 0; i < orderN; i++) {              /* was fliegt */
+        k = &card[order[i]];
+        if (!k->show || !k->moving || k->drag) continue;
+        /* wartet noch im Beutel */
+        if (k->t <= 0 && !k->hide && k->sface == 0 && k->ssize == 256) continue;
+        CardRect(k, &b);
+        if (!IN_CANVAS(&b)) continue;
+        if (k->slide) PaintCard(order[i]);
+        else DrawFlying(order[i], PIX(k->x), PIX(k->y) - k->high, k->size,
+                        (byte) k->ang, k->face, k->high);
+    }
+    for (i = 0; i < sDragN; i++) PaintCard(sDragL[i]);
+}
+
+static void
+PaintBach(void)
+{
+    static const byte pic[4] = { 0, 1, 2, 0 };
+    word  i, k, n;
+    sword x, y;
+    Box   b;
+
+    DrawBach(bW, 0);
+    for (i = 0; i < NUM_GLINT; i++) {
+        if (!glint[i].t) continue;
+        GlintRect(&glint[i], &b);
+        if (IN_CANVAS(&b)) DrawSprite(SP_GLINT + pic[(24 - glint[i].t) / 6], b.l, b.t);
+    }
+    for (i = 0; i < sGame.num; i++) {
+        AnimalRect(i, &b);
+        AnimalPos(i, &x, &y);
+        if (IN_CANVAS(&b)) {
+            ShadeBox(x - Z(8), y - Z(2), x + Z(9), y, DIM2);
+            DrawSprite(SP_ANIM + i * 3 + animal[i].frame, b.l, y - SPRH(SP_ANIM) - animal[i].up);
+        }
+        n = TowerSeen(i);
+        for (k = 0; k < n; k++) {
+            RockPos(i, k, &x, &y);
+            RockRect(k, x, y, &b);
+            if (!IN_CANVAS(&b)) continue;
+            if (!k) ShadeBox(b.l + Z(2), b.b - Z(2), b.r + Z(1), b.b + Z(1), DIM3);
+            DrawSprite(SP_ROCK + k, b.l, b.t);
+        }
+    }
+    if (sRockP != NO_CARD && sRockGo) {
+        FallPos(&x, &y);
+        k = RockNr();
+        RockRect(k, x, y, &b);
+        if (IN_CANVAS(&b)) DrawSprite(SP_ROCK + k, b.l, b.t);
+    }
+    FlyRect(&b);
+    if (IN_CANVAS(&b)) DrawSprite(SP_FLY + sFlyFrame, b.l, b.t);
+}
+
+/***********************************************************************
+ *              Rechtecke zusammensetzen und zeigen
+ ***********************************************************************/
+
+/* Teil eines Bereichs neu zeichnen, in Stuecken von hoechstens CANVAS_MAX
+ * Punkten. table = Tisch, sonst Bach */
+static void
+ComposePart(sword l, sword t, sword r, sword b, Boolean table)
+{
+    sword y, right = table ? bW : bW + Z(BACH_W);
+    word  h;                    /* so viele Zeilen passen in den Block */
+
+    l &= ~7;                    /* wegen MixRun und 4-Bit-Bitmaps */
+    r = (r + 7) & ~7;
+    if (l < (table ? 0 : bW)) l = table ? 0 : bW;
+    if (t < 0) t = 0;
+    if (r > right) r = right;   /* bW und Z(BACH_W) sind durch 8 teilbar */
+    if (b > (table ? H : bachB)) b = table ? H : bachB;
+    if (l >= r || t >= b || !sArt) return;
+    artP = (byte *) MemLock(sArt);
+    h = CANVAS_MAX / (word) (r - l);
+    for (; t < b; t = y) {
+        y = ((word) (b - t) > h) ? t + (sword) h : b;
+        if (!CanvasOpen(l, t, r, y)) break;
+        if (table) PaintTable();
+        else PaintBach();
+        PaintBits();
+        CanvasShow();
+    }
+    MemUnlock(sArt);
+}
+
+static void
+Compose(sword l, sword t, sword r, sword b)
+{
+    if (l < bW) ComposePart(l, t, r < bW ? r : bW, b, TRUE);
+    if (r > bW) ComposePart(l > bW ? l : bW, t, r, b, FALSE);
+}
+
+/* Dasselbe, aber die Tafel aussparen */
+static void
+ComposeAround(sword l, sword t, sword r, sword b)
+{
+    if (!sPanel || !OVERLAP(l, t, r, b, pnl, pnt, pnr, pnb)) {
+        Compose(l, t, r, b);
+        return;
+    }
+    if (t < pnt) {
+        Compose(l, t, r, pnt);
+        t = pnt;
+    }
+    if (b > pnb) {
+        Compose(l, pnb, r, b);
+        b = pnb;
+    }
+    if (l < pnl) Compose(l, t, pnl, b);
+    if (r > pnr) Compose(pnr, t, r, b);
+}
+
+/* Gesicht von Spieler p auf der Tafel, Hintergrund grau */
+static void
+DrawPortrait(word p, word mood, sword x, sword y)
+{
+    sword l = x & ~7, r = (x + SPRW(SP_PORT) + 7) & ~7;
+
+    if (!sArt) return;
+    artP = (byte *) MemLock(sArt);
+    if (CanvasOpen(l, y, r, y + SPRH(SP_PORT))) {
+        FillBox(cvL, cvT, cvR, cvB, C_GREY);
+        DrawSprite(SP_PORT + p * 4 + mood, x, y);
+        CanvasShow();
+    }
+    MemUnlock(sArt);
+}
+
+/* ---------- die geaenderten Rechtecke dieses Bildes ---------- */
+
+#define MAX_DIRTY   60
+static Box  dirty[MAX_DIRTY];
+static word sDirtyN;
+
+#define AREA(l, t, r, b)    ((dword) (word) ((r) - (l)) * (word) ((b) - (t)))
+
+/***********************************************************************
+ *              Dirty
+ ***********************************************************************
+ * ZWECK:       Ein Rechteck zum Neuzeichnen vormerken. Es wird mit einem
+ *              schon vorgemerkten vereinigt, wenn beide zusammen kaum mehr
+ *              Punkte haben als einzeln und noch in ein Stueck passen. So
+ *              erscheint ein Stein immer auf einmal und nicht in Teilen.
+ ***********************************************************************/
+static void
+Dirty(const Box *n)
+{
+    Box   a = *n, u, *d;
+    word  i;
+    dword size;
+
+    if (a.l < 0) a.l = 0;
+    if (a.t < 0) a.t = 0;
+    if (a.r > W) a.r = W;
+    if (a.b > H) a.b = H;
+    if (a.l >= bW && a.b > bachB) a.b = bachB;
+    if (a.l >= a.r || a.t >= a.b) return;
+    for (i = 0; i < sDirtyN; ) {
+        d = &dirty[i];
+        u.l = (a.l < d->l) ? a.l : d->l;
+        u.t = (a.t < d->t) ? a.t : d->t;
+        u.r = (a.r > d->r) ? a.r : d->r;
+        u.b = (a.b > d->b) ? a.b : d->b;
+        size = AREA(u.l, u.t, u.r, u.b);
+        if (sDirtyN < MAX_DIRTY && (size > CANVAS_MAX || size >
+            AREA(a.l, a.t, a.r, a.b) + AREA(d->l, d->t, d->r, d->b) + 600)) {
+            i++;
+            continue;
+        }
+        a = u;
+        *d = dirty[--sDirtyN];          /* herausnehmen und von vorn */
+        i = 0;                          /* mit dem groesseren suchen */
+    }
+    dirty[sDirtyN++] = a;
+}
+
+static void
+DirtyOpp(word p)
+{
+    Box b;
+
+    if (!p) {                                   /* der Mensch: seine Bank */
+        b.l = rackL - Z(5);
+        b.t = rackT - Z(2);
+        b.r = rackR + Z(5);
+        b.b = rackT + rackH + Z(2);
+    } else {
+        OppBox(p, &b);
+        b.l -= Z(1);
+        b.r += Z(1);
+        b.t -= Z(1);
+        b.b += Z(1);
+    }
+    Dirty(&b);
+}
+
+static void
+DirtyBag(void)
+{
+    Box b;
+
+    BagBox(&b);
+    b.l -= Z(3);
+    b.t -= Z(3);
+    b.r += Z(3);
+    b.b += Z(3);
+    Dirty(&b);
+}
+
+static void
+DirtyDrop(void)
+{
+    Box b;
+
+    if (sDropAt == NO_CARD) return;
+    CellBox(sDropAt, sDragN, &b);
+    Dirty(&b);
+}
+
+/* Steine, Gesichter, alles am Bach, Funken: alte und neue Stelle melden.
+ * report = FALSE: nur merken, wo jetzt alles steht (alles wird neu) */
+static void
+CheckThings(Boolean report)
+{
+    word  i;
+    sword x, y;
+    Card *k;
+    Bit  *c;
+    Box   b;
+
+    for (i = 0; i < NUM_CARDS; i++) {
+        k = &card[i];
+        if (!k->dirty && report) continue;
+        k->dirty = FALSE;
+        if (k->shown && report) Dirty(&k->old);
+        k->shown = k->show;
+        if (!k->show) continue;
+        CardRect(k, &k->old);
+        if (report) Dirty(&k->old);
+    }
+    for (i = 0; i < sGame.num; i++) {
+        if (face[i].dirty && report) {
+            FaceRect(i, &b);
+            Dirty(&b);
+        }
+        face[i].dirty = FALSE;
+        if (animal[i].dirty && report) {
+            AnimalRect(i, &b);
+            Dirty(&b);
+        }
+        animal[i].dirty = FALSE;
+        if (sCountSeen[i] != sGame.handN[i] && report && i) {   /* Zaehler */
+            OppBox(i, &b);
+            b.l = b.r - Z(22);
+            Dirty(&b);
+        }
+        sCountSeen[i] = sGame.handN[i];
+    }
+    if (sPileSeen != sGame.pileN && report) DirtyBag();
+    sPileSeen = sGame.pileN;
+    if (sRockDirty) {
+        if (report && sRockShown) Dirty(&sRockOld);
+        sRockShown = (sRockP != NO_CARD);
+        if (sRockShown) {
+            FallPos(&x, &y);
+            RockRect(RockNr(), x, y, &sRockOld);
+            if (report) Dirty(&sRockOld);
+        }
+        sRockDirty = FALSE;
+    }
+    if (sFlyDirty || !report) {
+        if (report) Dirty(&sFlyOld);
+        FlyRect(&sFlyOld);
+        if (report) Dirty(&sFlyOld);
+        sFlyDirty = FALSE;
+    }
+    for (i = 0; i < NUM_GLINT; i++) {
+        if (glint[i].dirty && report) {
+            GlintRect(&glint[i], &b);
+            Dirty(&b);
+        }
+        glint[i].dirty = FALSE;
+    }
+    if (!report) return;
+    for (c = bits; c < bits + NUM_BITS; c++) {
+        if (c->shown) Dirty(&c->old);
+        c->shown = c->kind;
+        if (!c->kind) continue;
+        BitRect(c, &c->old);
+        Dirty(&c->old);
+    }
+}
+
+/***********************************************************************
+ *              DrawChanges
+ ***********************************************************************
+ * ZWECK:       Alles, was sich seit dem letzten Aufruf geaendert hat, auf
+ *              den Bildschirm bringen.
+ * AUFGERUFEN:  MSG_SRF_TICK
+ * VERAENDERT:  sFull, sPanelNew, sSide (danach 0)
+ ***********************************************************************/
+static void
+DrawChanges(void)
+{
+    word i;
+    Box  b;
+
+    if (!sOpen) return;
+    if (!ArtInit()) {
+        sFull = TRUE;                   /* kein Speicher: spaeter noch einmal */
+        return;
+    }
+    curGs = @call SRField::MSG_VIS_VUP_CREATE_GSTATE();
+    if (!curGs) return;
+    GrApplyTranslation(curGs, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    if (sFull) {
+        CheckThings(FALSE);
+        sSide = SIDE_ALL;
+        if (sPanel) PaintPanel();
+        ComposeAround(0, 0, W, H);
+    } else {
+        if (sPanelNew) {
+            if (sPanel) PaintPanel();
+            else {
+                b.l = pnl;
+                b.t = pnt;
+                b.r = pnr;
+                b.b = pnb;
+                Dirty(&b);
+            }
+        }
+        CheckThings(TRUE);
+        for (i = 0; i < sDirtyN; i++) {
+            ComposeAround(dirty[i].l, dirty[i].t, dirty[i].r, dirty[i].b);
+        }
+    }
+    sDirtyN = 0;
+    if (sSide) PaintSide(sSide);
+    sFull = FALSE;
+    sSide = 0;
+    sPanelNew = FALSE;
+    GrDestroyState(curGs);
+    curGs = NullHandle;
+}
+
+#pragma code_seg()

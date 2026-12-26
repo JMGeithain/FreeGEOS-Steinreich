@@ -1,0 +1,1390 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  DATEI:     steinr.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
+ *
+ *  Spiel mit Zahlensteinen nach Art von Rummy, fuer einen Menschen und ein
+ *  bis drei Computer. Wer zuerst alle Steine los ist, bekommt einen Stein
+ *  auf seinen Turm am Bach; wessen Turm zuerst fertig ist, ist steinreich.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/* So liest sich das Programm:
+ *   steinr.goc    diese Datei: Klassen, Menues, Dialoge, globaler Zustand,
+ *                 ganz unten die Nachrichten (@method)
+ *   srregel.goh   Steine, Regeln, Computergegner
+ *   srlogik.goh   Spielablauf und Eingaben
+ *   srlauf.goh    Aufteilung des Fensters, Bewegung von allem
+ *   srbild.goh    was auf Tisch und Bach zu sehen ist
+ *   srtafel.goh   Seitentafel und Tafel
+ *   srmal.goh     Bilder im Speicher zusammensetzen, dazu srasm.h
+ *   srton.goh     die Klaenge
+ *   srdaten.goh   Farben und Bilder (erzeugt, nicht lesen)
+ *   sricon.goh, srlogo.goh   Programmsymbol und Logo
+ *
+ * Ablauf: Solange sich etwas bewegt, schickt ein Zeitgeber dem Spielfeld
+ * SRField 30-mal je Sekunde MSG_SRF_TICK. Dort rechnet Step() (srlogik.goh)
+ * einen Schritt weiter, danach zeichnet DrawChanges() (srbild.goh) nur die
+ * Stellen neu, an denen sich etwas geaendert hat. Wartet das Spiel auf den
+ * Menschen, genuegt ein langsamer Takt.
+ *
+ * Groesse: Das Spielfeld W x H ist immer so gross wie die Ansicht. Aendert
+ * sie sich, teilt Layout() alles neu ein. Bilder, Schrift und Abstaende
+ * gibt es 1fach, 1,5fach und 2fach; Z(v) rechnet um.
+ */
+
+@include <stdapp.goh>
+@include <Objects/helpCC.goh>
+#include <timer.h>
+#include <string.h>
+#include <input.h>
+#include <initfile.h>
+#include <sound.h>
+#include "srasm.h"
+
+/***********************************************************************
+ *              Konstanten
+ ***********************************************************************/
+
+#define HELP_FILE   "Steinreich Hilfe"    /* USERDATA\HELP */
+#define INI_CAT     "Steinreich"          /* Abschnitt in GEOS.INI */
+
+#define MIN_W       600         /* kleinstes Spielfeld */
+#define MIN_H       402
+#define MAX_W       2000        /* groesstes: 16 * W muss in ein sword passen */
+#define MAX_H       1900
+#define PANEL_W     320         /* Tafel, 1fach */
+#define PANEL_H     186
+
+/* Zeit: ein Schritt dauert 2 Ticks der GEOS-Uhr (60 je Sekunde) */
+#define STEP_TICKS  2
+#define SLOW_TICKS  8           /* Takt, wenn nur gewartet wird */
+#define MAX_CATCHUP 5           /* langsamer Rechner: so viele Schritte je
+                                 * Bild nachholen, darueber laeuft es langsamer */
+
+#define GAME_VERSION 1          /* Aufbau von Game (srregel.goh) */
+
+/* Spielzustand (sMode) */
+#define M_GAME      1
+#define M_OVER      2
+
+/* Abschnitte einer Runde (sPhase), siehe srlogik.goh */
+#define PH_GATHER   0
+#define PH_DEAL     1
+#define PH_PLAY     2
+#define PH_ROUND    3
+#define PH_ROCK     4
+
+/* Tafel (sPanel) */
+#define PN_NONE     0
+#define PN_TITLE    1
+#define PN_ROUND    2
+#define PN_OVER     3
+#define PN_STAT     4
+
+/* Knoepfe in der Seitentafel; Druckknopf i hat in sBtn die Nummer i + 1 */
+#define BTN_DONE    0
+#define BTN_DRAW    1
+#define BTN_BACK    2
+#define BTN_SORT    3
+#define BTN_HINT    4
+#define BTN_NEW     5
+#define NUM_BTN     6
+
+/* Tipp (sHint): keiner, es wird noch gesucht, wird gezeigt */
+#define HINT_NONE   0
+#define HINT_SEARCH 1
+#define HINT_READY  2
+
+#define TOWER_MAX   5           /* hoechster Turm; so viele Bilder gibt es */
+#define UNDO_MAX    12          /* so viele Schritte zurueck */
+#define MAX_DRAG    13          /* so viele Steine auf einmal bewegen */
+#define DOUBLE_TICKS 25         /* Doppelklick, 1/60 Sekunde */
+
+/* Ordnung der eigenen Hand (sSort) */
+#define SORT_NONE   0           /* von Hand gelegt */
+#define SORT_NUM    1           /* gleiche Zahlen zusammen */
+#define SORT_COL    2           /* Farben zusammen */
+
+/* Mienen, Reihenfolge der Bilder SP_PORT */
+#define FACE_NORMAL 0
+#define FACE_BLINK  1
+#define FACE_HAPPY  2
+#define FACE_SAD    3
+
+/* Optionen: Bits von SROptList und sOpts */
+#define OPT_SOUND   1
+#define OPT_ALIVE   2           /* Leben am Bach: Libelle, Blinzeln, Glitzern */
+#define OPT_QUICK   4           /* schneller spielen */
+
+/* Farben: Kennungen von SRColorList */
+#define COL_16      0
+#define COL_RGB     1           /* 256 Farben von GEOS, gerastert */
+#define COL_TRUE    2           /* eigene Palette, fuer 64K Farben und mehr */
+
+/* Klaenge, Index in sndTab (srton.goh) */
+#define SND_STEP0   0           /* ... 5: gelegte Steine, immer hoeher */
+#define SND_CARD    6
+#define SND_DROP    7
+#define SND_PICK    8
+#define SND_NO      9
+#define SND_TURN    10
+#define SND_LAY     11
+#define SND_BAG     12
+#define SND_HINT    13
+#define SND_ROUND   14
+#define SND_ROCK    15
+#define SND_WIN     16
+#define NUM_SND     17
+
+/***********************************************************************
+ *              Klassen
+ ***********************************************************************/
+
+/* Prozess: Start, Ende und die Klaenge */
+@class SRProcessClass, GenProcessClass;
+    @message void MSG_SRP_SOUND(word snd);  /* Klang SND_... spielen */
+@endc;
+
+/* Inhalt der Ansicht: meldet neue Groessen, gibt Tasten an das Spielfeld */
+@class SRContentClass, VisContentClass;
+@endc;
+
+/* Das Spielfeld. Alle Menuepunkte schicken ihre Nachricht hierher;
+ * Handler ganz unten in dieser Datei. */
+@class SRFieldClass, VisClass;
+    @message void MSG_SRF_TICK();           /* vom Zeitgeber */
+    @message Boolean MSG_SRF_KEY(word character, word flags);
+    @message void MSG_SRF_ASK_NEW();        /* Dialog "Neues Spiel" */
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_SRF_DIALOG; /* darin: Zahl */
+    @message void MSG_SRF_START();          /* darin: Spiel beginnen */
+    @message void MSG_SRF_DONE();           /* Zug beenden */
+    @message void MSG_SRF_DRAW();           /* Stein ziehen, passen */
+    @message void MSG_SRF_BACK();           /* einen Schritt zurueck */
+    @message void MSG_SRF_RESET();          /* den ganzen Zug zurueck */
+    @message void MSG_SRF_TIDY();           /* Tisch aufraeumen */
+    @message void MSG_SRF_HINT();           /* Tipp */
+    @message void MSG_SRF_SORT();           /* Hand ordnen */
+    @message void MSG_SRF_STAT();           /* Statistik */
+    @message void MSG_SRF_FULLSCREEN();     /* volle Fenstergroesse ein/aus */
+    @message void MSG_SRF_CLEAR_STAT();     /* Statistik loeschen */
+    @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_SRF_SET_OPTIONS;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_SRF_SET_COLORS;
+@endc;
+
+/* neverSaved: Der Prozess-Zustand wird nicht in eine Datei gesichert */
+@classdecl SRProcessClass, neverSaved;
+@classdecl SRContentClass;
+@classdecl SRFieldClass;
+
+/***********************************************************************
+ *              Programm, Symbol, Texte
+ ***********************************************************************/
+
+@start AppResource;
+
+@object GenApplicationClass SRApp = {
+    GI_visMoniker = list { @SRTextMoniker, @SRLargeIconMoniker,
+                           @SRSmallIconMoniker, @SRTinyIconMoniker,
+                           @SRMiniIconMoniker };
+    GI_comp = @SRPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @SRPrimary;
+    ATTR_GEN_HELP_FILE = HELP_FILE;
+}
+
+@visMoniker SRTextMoniker = "Steinreich";
+
+@end AppResource;
+
+@start ICONRESOURCE, data;
+@include "sricon.goh"
+@include "srlogo.goh"
+@end ICONRESOURCE;
+
+/* Alle Texte im Spielfeld - im ResEdit uebersetzbar. Umlaute im
+ * GEOS-Zeichensatz als Oktalzahl: \212 = ae, \232 = oe, \237 = ue,
+ * \247 = scharfes s. */
+@start StringsUI, data;
+
+@chunk char StrName[]       = "Steinreich";
+/* Seitentafel. # wird im Programm durch eine Zahl ersetzt */
+@chunk char StrRundeNr[]    = "Runde #";
+@chunk char StrErst[]       = "Erstauslage: 30 Punkte";
+@chunk char StrDabei[]      = "Erstauslage geschafft";
+@chunk char StrFertig[]     = "Fertig";
+@chunk char StrZiehen[]     = "Ziehen";
+@chunk char StrPassen[]     = "Passen";
+@chunk char StrZurueck[]    = "Zur\237ck";
+@chunk char StrOrdnen[]     = "Ordnen";
+@chunk char StrTipp[]       = "Tipp";
+@chunk char StrNeu[]        = "Neues Spiel";
+/* Mitteilungen; vor manchen steht der Name des Spielers */
+@chunk char StrMischen[]    = "Alle Steine in den Beutel!";
+@chunk char StrDuBist[]     = "Du bist dran: Leg Steine oder zieh einen aus dem Beutel.";
+@chunk char StrZaehlt[]     = "Deine Auslage z\212hlt # von 30 Punkten.";
+@chunk char StrDannFertig[] = "Wenn alles stimmt: Fertig!";
+@chunk char StrDenkt[]      = "\237berlegt.";
+@chunk char StrLegtAus[]    = "schafft die Erstauslage!";
+@chunk char StrLegt[]       = "legt eine neue Reihe.";
+@chunk char StrLegtAn[]     = "legt an.";
+@chunk char StrBaut[]       = "baut um.";
+@chunk char StrAlleLos[]    = "ist alle Steine los!";
+@chunk char StrBeutelLeer[] = "gewinnt: Der Beutel ist leer, und kleiner ist kein Rest.";
+@chunk char StrSteinreich[] = "ist steinreich!";
+@chunk char StrErstLegen[]  = "Du hast noch nichts gelegt. Zieh einen Stein, wenn nichts geht.";
+@chunk char StrRot[]        = "Die rot unterstrichenen Reihen stimmen noch nicht.";
+@chunk char StrZuWenig[]    = "Erst # Punkte. Die Erstauslage braucht 30.";
+@chunk char StrErstDann[]   = "Anlegen und umbauen darfst du erst im Zug nach deiner Erstauslage.";
+@chunk char StrSchonGelegt[] = "Du hast schon gelegt. Dr\237ck Fertig oder nimm alles zur\237ck.";
+@chunk char StrKeinPlatz[]  = "Hier ist kein Platz. R\212um den Tisch auf (P).";
+@chunk char StrPasstNicht[] = "Das passt nirgends direkt an.";
+@chunk char StrBleibt[]     = "Steine vom Tisch m\237ssen auf dem Tisch bleiben.";
+@chunk char StrTippReihe[]  = "Tipp: Die gew\212hlten Steine ergeben # Punkte. Noch ein Tipp legt sie hin.";
+@chunk char StrTippAnlegen[] = "Tipp: Der gew\212hlte Stein passt an die leuchtende Reihe. Noch ein Tipp legt ihn an.";
+@chunk char StrTippUmbau[]  = "Tipp: Mit den leuchtenden Reihen l\212sst sich umbauen. Noch ein Tipp macht es vor.";
+@chunk char StrTippSuche[]  = "Ich schaue mir den Tisch an ...";
+@chunk char StrTippZieh[]   = "Tipp: Hier geht nichts. Zieh einen Stein.";
+@chunk char StrTippPasse[]  = "Tipp: Hier geht nichts mehr. Du musst passen.";
+@chunk char StrTippFertig[] = "Tipp: Mehr geht nicht. Dr\237ck Fertig.";
+/* Begruessung */
+@chunk char StrWillkommen[] = "Willkommen am Bach!";
+@chunk char StrTitel1[]     = "Gruppen: gleiche Zahlen, bunt gemischt.";
+@chunk char StrTitel2[]     = "Folgen: 4, 5, 6 in einer Farbe.";
+@chunk char StrTitel3[]     = "Auf dem Tisch darfst du umbauen.";
+@chunk char StrTitel4[]     = "Der K\212fer ersetzt jeden Stein.";
+@chunk char StrTitel5[]     = "Wer zuerst alles los ist, gewinnt.";
+@chunk char StrLos[]        = "Klick oder Leertaste: Los geht's!";
+/* Rundenende, Spielende */
+@chunk char StrRunde[]      = "Rast am Bach";
+@chunk char StrWeiter[]     = "Klick: n\212chste Runde";
+@chunk char StrEnde[]       = "Der Turm ist fertig!";
+@chunk char StrGewonnen[]   = "Du bist steinreich!";
+@chunk char StrNochmal[]    = "Klick: noch einmal spielen";
+@chunk char StrPunkte[]     = " P.";
+@chunk char StrTurm1[]      = "Turm: 1 Stein";
+@chunk char StrTurm[]       = "Turm: # Steine";
+@chunk char StrRest[]       = "Rest #";
+@chunk char StrPlus[]       = "+#";
+/* Statistik */
+@chunk char StrZu[]         = "Klick: schlie\247en";
+@chunk char StrStatistik[]  = "Statistik";
+@chunk char StrStSpiele[]   = "Spiele";
+@chunk char StrStSiege[]    = "davon gewonnen";
+@chunk char StrStRunden[]   = "Gewonnene Runden";
+@chunk char StrStPunkte[]   = "Beste Runde, Punkte";
+@chunk char StrStHinweis[]  = "Punkte: was die anderen \237brig behalten.";
+/* Namen beim allerersten Start: Biber, Otter, Waschbaer, Frosch */
+@chunk char StrSpieler1[]   = "Bruno";
+@chunk char StrSpieler2[]   = "Ottilie";
+@chunk char StrSpieler3[]   = "Waldi";
+@chunk char StrSpieler4[]   = "Frieda";
+
+@end StringsUI;
+
+/* Farben und Bilder */
+@include "srdaten.goh"
+
+/***********************************************************************
+ *              Hauptfenster
+ ***********************************************************************/
+
+@start Interface;
+
+/* Laesst sich in der Groesse aendern und oeffnet sich maximiert (siehe
+ * MSG_GEN_PROCESS_OPEN_APPLICATION) */
+@object GenPrimaryClass SRPrimary = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @SRFileMenu, @SRGameMenu, @SROptMenu, @SRView,
+              @SRAboutDialog, @SRNewDialog, @SRClearDialog;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_CENTER_WINDOW;
+    ATTR_GEN_HELP_CONTEXT = "TOC";
+}
+
+/* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
+
+@object GenInteractionClass SRFileMenu = {
+    GI_comp = @SRAboutTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+@object GenTriggerClass SRAboutTrigger = {
+    GI_visMoniker = 'I', "Info \237ber Steinreich";
+    GTI_destination = @SRAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* Info-Fenster wie bei Rechner, Metronom und Wuerfelglueck */
+@object GenInteractionClass SRAboutDialog = {
+    GI_visMoniker = "Info \237ber Steinreich";
+    GI_comp = @SRAboutLine1, @SRAboutLine2, @SRAboutLogoGlyph,
+              @SRAboutLine4, @SRAboutLine5, @SRAboutOK;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+    HINT_MINIMUM_SIZE = { SST_PIXELS | 200, 0, 0 };     /* ganzer Titel */
+}
+@object GenGlyphClass SRAboutLine1 = { GI_visMoniker = "Steinreich"; }
+@object GenGlyphClass SRAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass SRAboutLogoGlyph = { GI_visMoniker = list { @SRAboutLogo }; }
+@object GenGlyphClass SRAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
+@object GenGlyphClass SRAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* VMO_CANCEL: auch Esc schliesst das Fenster */
+@object GenTriggerClass SRAboutOK = {
+    GI_visMoniker = @VMO_CANCEL, "OK";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* ---------- Spiel ---------- */
+
+@object GenInteractionClass SRGameMenu = {
+    GI_visMoniker = 'S', "Spiel";
+    GI_comp = @SRNewTrigger, @SRDoneTrigger, @SRDrawTrigger, @SRBackTrigger,
+              @SRResetTrigger, @SRSortTrigger, @SRTidyTrigger, @SRHintTrigger,
+              @SRStatTrigger, @SRFullTrigger;
+    GII_visibility = GIV_POPUP;
+}
+@object GenTriggerClass SRNewTrigger = {
+    GI_visMoniker = 'N', "Neues Spiel (N)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_ASK_NEW;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+@object GenTriggerClass SRDoneTrigger = {
+    GI_visMoniker = 'F', "Fertig (Eingabetaste)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_DONE;
+}
+@object GenTriggerClass SRDrawTrigger = {
+    GI_visMoniker = 'Z', "Ziehen oder passen (S)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_DRAW;
+}
+@object GenTriggerClass SRBackTrigger = {
+    GI_visMoniker = 'c', "Schritt zur\237ck (Z)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_BACK;
+}
+@object GenTriggerClass SRResetTrigger = {
+    GI_visMoniker = 'G', "Ganzen Zug zur\237ck (X)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_RESET;
+}
+@object GenTriggerClass SRSortTrigger = {
+    GI_visMoniker = 'O', "Ordnen (F)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_SORT;
+}
+@object GenTriggerClass SRTidyTrigger = {
+    GI_visMoniker = 'a', "Tisch aufr\212umen (P)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_TIDY;
+}
+@object GenTriggerClass SRHintTrigger = {
+    GI_visMoniker = 'T', "Tipp (H)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_HINT;
+}
+@object GenTriggerClass SRStatTrigger = {
+    GI_visMoniker = 'S', "Statistik (R)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_STAT;
+}
+@object GenTriggerClass SRFullTrigger = {
+    GI_visMoniker = 'V', "Volle Fenstergr\232\247e ein/aus (V)";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_FULLSCREEN;
+}
+
+/* Dialog "Neues Spiel": Mitspieler, Staerke, Turm, Namen. MSG_SRF_ASK_NEW fuellt
+ * ihn aus, MSG_SRF_START liest ihn, MSG_SRF_DIALOG sperrt die Namen, die zur
+ * gewaehlten Zahl nicht gebraucht werden. */
+@object GenInteractionClass SRNewDialog = {
+    GI_visMoniker = "Neues Spiel";
+    GI_comp = @SRNumList, @SRLevelList, @SRGoalList, @SRNames, @SRNewOK, @SRNewCancel;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+}
+@object GenItemGroupClass SRNumList = {
+    GI_visMoniker = "Gegner:";
+    GI_comp = @SRNum2, @SRNum3, @SRNum4;
+    GIGI_selection = 3;
+    GIGI_destination = @SRField;
+    GIGI_applyMsg = MSG_SRF_DIALOG;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenItemClass SRNum2 = { GI_visMoniker = "1";  GII_identifier = 2; }
+@object GenItemClass SRNum3 = { GI_visMoniker = "2";  GII_identifier = 3; }
+@object GenItemClass SRNum4 = { GI_visMoniker = "3";  GII_identifier = 4; }
+
+@object GenItemGroupClass SRLevelList = {
+    GI_visMoniker = "Sie spielen:";
+    GI_comp = @SRLevel0, @SRLevel1, @SRLevel2;
+    GIGI_selection = LV_EASY;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenItemClass SRLevel0 = { GI_visMoniker = "leicht";  GII_identifier = LV_EASY; }
+@object GenItemClass SRLevel1 = { GI_visMoniker = "mittel";  GII_identifier = LV_MID; }
+@object GenItemClass SRLevel2 = { GI_visMoniker = "stark";   GII_identifier = LV_HARD; }
+
+/* So viele Steine braucht der Turm: eine kurze oder eine lange Partie */
+@object GenItemGroupClass SRGoalList = {
+    GI_visMoniker = "Turm aus:";
+    GI_comp = @SRGoal1, @SRGoal3, @SRGoal5;
+    GIGI_selection = 3;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenItemClass SRGoal1 = { GI_visMoniker = "1 Stein";   GII_identifier = 1; }
+@object GenItemClass SRGoal3 = { GI_visMoniker = "3 Steinen"; GII_identifier = 3; }
+@object GenItemClass SRGoal5 = { GI_visMoniker = "5 Steinen"; GII_identifier = 5; }
+
+@object GenInteractionClass SRNames = {
+    GI_comp = @SRName1, @SRName2, @SRName3, @SRName4;
+    HINT_DRAW_IN_BOX;
+    HINT_RIGHT_JUSTIFY_CHILDREN;
+}
+@object GenTextClass SRName1 = {
+    GI_visMoniker = "Du (Biber):";
+    GTXI_maxLength = NAME_LEN;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 14, 0, 0 };
+    HINT_DEFAULT_FOCUS;
+}
+@object GenTextClass SRName2 = {
+    GI_visMoniker = "Otter:";
+    GTXI_maxLength = NAME_LEN;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 14, 0, 0 };
+}
+@object GenTextClass SRName3 = {
+    GI_visMoniker = "Waschb\212r:";
+    GTXI_maxLength = NAME_LEN;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 14, 0, 0 };
+}
+@object GenTextClass SRName4 = {
+    GI_visMoniker = "Frosch:";
+    GTXI_maxLength = NAME_LEN;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 14, 0, 0 };
+}
+@object GenTriggerClass SRNewOK = {
+    GI_visMoniker = "Spiel beginnen";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_START;
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+@object GenTriggerClass SRNewCancel = {
+    GI_visMoniker = @VMO_CANCEL, "Abbrechen";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+}
+
+/* ---------- Optionen ---------- */
+
+@object GenInteractionClass SROptMenu = {
+    GI_visMoniker = 'O', "Optionen";
+    GI_comp = @SROptList, @SRColorGroup, @SRClearTrigger;
+    GII_visibility = GIV_POPUP;
+}
+@object GenBooleanGroupClass SROptList = {
+    GI_comp = @SROptSound, @SROptAlive, @SROptQuick;
+    GBGI_selectedBooleans = OPT_SOUND | OPT_ALIVE;
+    GBGI_destination = @SRField;
+    GBGI_applyMsg = MSG_SRF_SET_OPTIONS;
+}
+@object GenBooleanClass SROptSound = {
+    GI_visMoniker = 'T', "T\232ne (T)";
+    GBI_identifier = OPT_SOUND;
+}
+@object GenBooleanClass SROptAlive = {
+    GI_visMoniker = 'L', "Leben am Bach (G)";
+    GBI_identifier = OPT_ALIVE;
+}
+@object GenBooleanClass SROptQuick = {
+    GI_visMoniker = 'S', "Schneller spielen";
+    GBI_identifier = OPT_QUICK;
+}
+
+/* Farbsatz; beim ersten Start passend zum Bildschirm gewaehlt */
+@object GenInteractionClass SRColorGroup = {
+    GI_comp = @SRColorList;
+    GII_visibility = GIV_SUB_GROUP;
+}
+@object GenItemGroupClass SRColorList = {
+    GI_comp = @SRCol16, @SRColRGB, @SRColTrue;
+    GIGI_selection = COL_RGB;
+    GIGI_destination = @SRField;
+    GIGI_applyMsg = MSG_SRF_SET_COLORS;
+}
+@object GenItemClass SRCol16 = {
+    GI_visMoniker = '1', "16 Farben";
+    GII_identifier = COL_16;
+}
+@object GenItemClass SRColRGB = {
+    GI_visMoniker = '2', "256 Farben";
+    GII_identifier = COL_RGB;
+}
+@object GenItemClass SRColTrue = {
+    GI_visMoniker = 'E', "Echte Farben (ab 64K)";
+    GII_identifier = COL_TRUE;
+}
+@object GenTriggerClass SRClearTrigger = {
+    GI_visMoniker = 'l', "Statistik l\232schen";  /* "..." haengt GEOS an */
+    GTI_destination = @SRClearDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* Rueckfrage. "Abbrechen" ist vorgewaehlt und gilt auch bei Esc
+ * (VMO_CANCEL), damit Enter nicht aus Versehen loescht. */
+@object GenInteractionClass SRClearDialog = {
+    GI_visMoniker = "Statistik l\232schen";
+    GI_comp = @SRClearText, @SRClearYes, @SRClearNo;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+}
+@object GenGlyphClass SRClearText = {
+    GI_visMoniker = "Die Statistik wirklich l\232schen?";
+}
+@object GenTriggerClass SRClearYes = {
+    GI_visMoniker = "L\232schen";
+    GTI_destination = @SRField;  GTI_actionMsg = MSG_SRF_CLEAR_STAT;
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+}
+@object GenTriggerClass SRClearNo = {
+    GI_visMoniker = @VMO_CANCEL, "Abbrechen";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+    HINT_DEFAULT_FOCUS;
+}
+
+/* ---------- Spielfeld ---------- */
+
+/* Fuellt das ganze Fenster, keine Bildlaufleisten; alle Tasten gehen an
+ * SRContent. Die Anfangsgroesse gilt fuer das nicht maximierte Fenster. */
+@object GenViewClass SRView = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GVI_content = @SRContent;
+    GVI_attrs = @default | GVA_FOCUSABLE | GVA_SEND_ALL_KBD_CHARS;
+    GVI_color = { C_DARK_GRAY, 0, 0, 0 };
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+    HINT_INITIAL_SIZE = { SST_PCT_OF_FIELD_WIDTH | PCT_75,
+                          SST_PCT_OF_FIELD_HEIGHT | PCT_70, 0 };
+    HINT_MINIMUM_SIZE = { SST_PIXELS | MIN_W, SST_PIXELS | MIN_H, 0 };
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+}
+
+@end Interface;
+
+/* Inhalt der Ansicht, immer so gross wie sie, mit dem Spielfeld als
+ * einzigem Kind */
+@start Content;
+
+@object SRContentClass SRContent = {
+    VCI_comp = @SRField;
+    VCNI_view = SRView;
+    VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+}
+@object SRFieldClass SRField = {
+}
+
+@end Content;
+
+/***********************************************************************
+ *              Globaler Zustand
+ ***********************************************************************/
+
+/* Orte auf dem Bild in 1/16 Bildpunkt, damit alles glatt laeuft */
+#define FIX(v)      ((sword) ((v) * 16))    /* Punkte -> 1/16 */
+#define PIX(v)      ((sword) ((v) >> 4))    /* 1/16 -> Punkte */
+
+/* Massstab: sz = 2, 3, 4 bedeutet 1fach, 1,5fach, 2fach */
+static sword   sz = 2;
+static FontID  sFont = FID_BERKELEY;    /* Systemschrift, siehe Font() */
+#define Z(v)        ((sword) ((sword) (v) * sz / 2))
+
+/* Groesse des Spielfelds und die Aufteilung daraus, siehe Layout. Die
+ * Anfangswerte gelten nur, bis das Fenster offen ist. */
+static sword   W = MIN_W, H = MIN_H;
+static sword   sLaidW, sLaidH;              /* dafuer wurde gerechnet, 0 = nie */
+static sword   bW = 432, bachB = 160;       /* Breite des Tisches; Unterkante
+                                             * des Bildes vom Bach */
+static sword   bigW = 22, bigH = 30, smallW = 14, smallH = 19;  /* Steine */
+static word    smallSize = 162;             /* kleiner Stein, 256 = grosser */
+static sword   oppT;                        /* Streifen der Mitspieler */
+static sword   tabL, tabT = 40;             /* Tisch: Ecke des ersten Feldes */
+static sword   cellW = 23, cellH = 32;      /* ... und Abstand der Felder */
+static sword   rackL = 41, rackR = 385, rackT = 329, rackH = 71;    /* Bank */
+static sword   listH, btnT;                 /* Seitentafel: Zeilen, Knoepfe */
+static sword   pnl, pnt, pnr, pnb;          /* Rechteck der Tafel */
+
+/* Rechteck; rechts und unten gehoeren nicht mehr dazu */
+typedef struct {
+    sword l, t, r, b;
+} Box;
+#define OVERLAP(l1, t1, r1, b1, l2, t2, r2, b2) \
+    ((l1) < (r2) && (l2) < (r1) && (t1) < (b2) && (t2) < (b1))
+
+/* Dreieckswelle: 0 .. amp .. 0 auf einem vollen Umlauf von turn */
+static sword
+Wave(word turn, sword amp)
+{
+    word v = turn >> 8;
+    return (sword) ((sdword) amp * (v < 128 ? v : 255 - v) / 128);
+}
+
+@include "srregel.goh"          /* hier steht auch sGame, der Spielstand */
+
+/* Einstellung fuer das naechste Spiel */
+typedef struct {
+    byte    num, level, goal;
+    char    name[MAX_PL][NAME_LEN + 1];
+} Setup;
+static Setup   sSetup;
+
+typedef struct {
+    word    games, wins;
+    word    rounds;                         /* gewonnene Runden */
+    word    best;                           /* meiste Punkte in einer Runde */
+} Stat;
+static Stat    sStat;
+
+/* ---------- Ablauf ---------- */
+
+static byte    sMode = M_GAME;
+static byte    sPhase = PH_GATHER;
+static word    sPhaseT;                     /* Schritte seit Beginn der Phase */
+static word    sStep, sWait;                /* siehe ComputerStep */
+static word    sHits;                       /* so viele hintereinander angelegt */
+static byte    sSort = SORT_COL;
+
+/* Tisch und Hand des Menschen: Anfang des Zuges und einzelne Schritte */
+typedef struct {
+    byte    board[CELLS];
+    byte    hand[MAX_HAND];
+    byte    handN;
+} Snap;
+static Snap    sStart;
+static Snap    sUndo[UNDO_MAX];
+static word    sUndoN;
+
+/* ---------- Maus und Auswahl ---------- */
+
+static word    sSelN;                       /* so viele sind ausgewaehlt */
+static word    sNew = NO_CARD;              /* eben gezogener Stein */
+static word    sHover = NO_CARD;            /* unter der Maus */
+static word    sDownCard = NO_CARD;         /* mit der Maus angefasst */
+static word    sDrag = NO_CARD;             /* haengt an der Maus ... */
+static byte    sDragL[MAX_DRAG];            /* ... und alle, die mitkommen */
+static word    sDragN, sDragI;              /* Zahl; Stelle von sDrag darin */
+static word    sDropAt = NO_CARD;           /* Feld, in das sie fielen */
+static sword   sDownX, sDownY, sGrabX, sGrabY;
+static word    sLastCard = NO_CARD;         /* fuer den Doppelklick */
+static dword   sLastClick;
+static byte    sHint;                       /* HINT_... */
+static Boolean sGlowBag;                    /* goldener Rahmen um den Beutel */
+
+/* ---------- Steine auf dem Tisch ---------- */
+
+/* Stein Nummer c ist card[c]. Orte sind Mittelpunkte in 1/16 Punkt. */
+typedef struct {
+    /* So sieht er gerade aus: */
+    sword   x, y;
+    word    size;               /* 256 = gross, smallSize = klein */
+    word    face;               /* 0 = verdeckt, 256 = offen */
+    sword   high;               /* Hoehe ueber dem Tisch, Punkte */
+    sbyte   ang;                /* Drehung */
+    byte    show;               /* FALSE: steckt im Beutel */
+    /* Kennzeichen: */
+    byte    sel;                /* ausgewaehlt */
+    byte    drag;               /* haengt an der Maus */
+    byte    hint;               /* leuchtet als Tipp */
+    byte    onTable;            /* liegt auf dem Tisch */
+    byte    bad;                /* seine Reihe stimmt nicht */
+    byte    by;                 /* Spieler + 1, der ihn zuletzt gelegt hat */
+    /* Bewegung, siehe Send und StepCard: */
+    byte    moving;
+    byte    slide;              /* rueckt nur, fliegt nicht */
+    byte    hide;               /* verschwindet am Ziel */
+    sword   t;                  /* Schritt; unter 0 = wartet noch */
+    word    dur;                /* so viele Schritte dauert sie */
+    sword   sx, sy, tx, ty;     /* von ... nach ... */
+    word    ssize, tsize, sface, tface;
+    byte    arc;                /* Flughoehe, Punkte */
+    sbyte   spin;               /* groesste Drehung unterwegs */
+    /* Zeichnen: */
+    byte    dirty;              /* neu zeichnen */
+    byte    shown;              /* steht in old auf dem Bildschirm */
+    Box     old;
+} Card;
+static Card    card[NUM_CARDS];
+static byte    order[NUM_CARDS];            /* Reihenfolge zum Zeichnen */
+static word    orderN;
+static word    sPileSeen;                   /* diese Zahl steht am Beutel */
+static byte    sCountSeen[MAX_PL];          /* ... und bei den Mitspielern */
+static word    sBagT;                       /* so lange ist er eingedrueckt */
+
+/* Gesicht eines Spielers am Tisch */
+typedef struct {
+    byte    mood;               /* FACE_... */
+    word    t;                  /* so viele Schritte noch */
+    word    hop;                /* ... und so lange huepft es */
+    sword   up;                 /* Hoehe, Punkte */
+    byte    dirty;
+} Face;
+static Face    face[MAX_PL];
+
+/* ---------- Am Bach ---------- */
+
+/* Tier neben seinem Turm */
+typedef struct {
+    word    joy;                /* so lange jubelt es noch */
+    byte    blink;
+    byte    frame;              /* Bild 0 .. 2 */
+    sword   up;                 /* Hoehe, Punkte */
+    byte    dirty;
+} Animal;
+static Animal  animal[MAX_PL];
+
+/* Der Turmstein, den der Gewinner einer Runde bekommt */
+static word    sRockP = NO_CARD;            /* fuer wen; NO_CARD = keiner */
+static Boolean sRockGo;                     /* er faellt schon */
+static word    sRockT;                      /* Schritt */
+static Boolean sRockDirty, sRockShown;
+static Box     sRockOld;
+
+/* Libelle */
+static sword   sFlyX, sFlyY;                /* 1/16 Punkt */
+static word    sFlyT;
+static byte    sFlyFrame;
+static Boolean sFlyFast, sFlyDirty;
+static Box     sFlyOld;
+
+/* Glitzern auf dem Wasser */
+#define NUM_GLINT   3
+typedef struct {
+    byte    spot, t, dirty;     /* Stelle; Schritte noch, 0 = aus */
+} Glint;
+static Glint   glint[NUM_GLINT];
+
+/* Funken und Konfetti */
+#define NUM_BITS    30
+#define BIT_STAR    1
+#define BIT_PAPER   2
+typedef struct {
+    byte    kind;               /* 0 = frei */
+    byte    col;
+    sword   x, y, vx, vy;       /* 1/16 Punkt */
+    word    turn, spin;         /* Konfetti: Winkel; Funke: Alter, Dauer */
+    byte    shown;
+    Box     old;
+} Bit;
+static Bit     bits[NUM_BITS];
+
+/* ---------- Zeichnen ---------- */
+
+static GStateHandle curGs;                  /* hierhin malen alle Funktionen */
+static byte    sRgb = COL_RGB;              /* COL_... */
+static sword   orgX, orgY;                  /* Ecke des Spielfelds im Fenster */
+static Boolean sOpen;                       /* Fenster ist zu sehen */
+static Boolean sFull;                       /* beim naechsten Tick alles neu */
+static word    sPulse, sPulseT;             /* Helligkeit der Rahmen, 0 .. 3 */
+static word    sSide;                       /* Teile der Seitentafel: */
+#define SIDE_MSG    2
+#define SIDE_BTN    4
+#define SIDE_ROUND  8
+#define SIDE_ROW    16                      /* Spieler 0; << p fuer die anderen */
+#define SIDE_ROWS   (15 * SIDE_ROW)
+#define SIDE_ALL    0xffff
+
+/* ---------- Seitentafel, Tafel, Einstellungen ---------- */
+
+static byte    sPanel;                      /* PN_... */
+static Boolean sPanelNew;                   /* eben erschienen, verschwunden */
+static const char *sMsgName;                /* Mitteilung: Name und Text */
+static optr    sMsg;
+static word    sMsgNum;                     /* Zahl fuer das # darin */
+static Boolean sMsgLoud;                    /* hervorgehoben */
+static byte    sBtn;                        /* gedrueckter Knopf + 1 */
+static word    sQuiet;                      /* siehe Snd */
+static byte    sOpts = OPT_SOUND | OPT_ALIVE;
+
+/* ---------- Zeitgeber ---------- */
+
+static TimerHandle sTimer;
+static word    sTimerId;
+static Boolean sTimerOn;
+static Boolean sSlow;                       /* ... im langsamen Takt */
+static dword   sLast;                       /* TimerGetCount beim letzten Tick */
+static word    sAcc;                        /* noch nicht verbrauchte Ticks */
+
+/* Text aus StringsUI. Der Block ist gesperrt, solange das Programm laeuft
+ * (siehe MSG_GEN_PROCESS_OPEN_APPLICATION), darum gilt der Zeiger immer. */
+#define STR(o)      ((char *) LMemDeref(o))
+
+/* Funktionen, die schon weiter oben gebraucht werden */
+static Boolean BtnCan(word i);
+static Boolean DoneOk(void);
+static void    PaintPanel(void);
+static void    PaintSide(word parts);
+
+@include "srton.goh"
+@include "srmal.goh"
+@include "srlauf.goh"
+@include "srbild.goh"
+@include "srtafel.goh"
+@include "srlogik.goh"
+
+/***********************************************************************
+ *              Zeitgeber
+ ***********************************************************************/
+
+/* Naechsten Tick bestellen. Der Zeitgeber laeuft nur einmal ab und wird
+ * am Ende von MSG_SRF_TICK neu gestellt; so stauen sich auf langsamen
+ * Rechnern keine Nachrichten. Hat das Zeichnen schon einen Teil der Zeit
+ * verbraucht, kommt der naechste Tick entsprechend frueher. */
+static void
+ArmTimer(word ticks)
+{
+    if (!sTimerOn && sOpen) {
+        sTimerOn = TRUE;
+        sTimer = TimerStart(TIMER_EVENT_ONE_SHOT, @SRField,
+                            TimerGetCount() == sLast ? ticks : ticks - 1,
+                            MSG_SRF_TICK, 0, &sTimerId);
+    }
+}
+
+static void
+StopTimer(void)
+{
+    if (sTimerOn) {
+        TimerStop(sTimer, sTimerId);
+        sTimerOn = FALSE;
+        sSlow = FALSE;
+    }
+}
+
+/* Es gibt etwas zu tun: voller Takt, auch wenn die Uhr stand oder langsam
+ * ging. Die Zeit seit dem letzten Tick zaehlt dann nicht. */
+static void
+WakeUp(void)
+{
+    if (sSlow) StopTimer();
+    if (!sTimerOn) sLast = TimerGetCount();
+    ArmTimer(STEP_TICKS);
+}
+
+/***********************************************************************
+ *              Prozess: Start, Ende, Klang
+ ***********************************************************************/
+
+/* Einstellungen beim allerersten Start */
+static void
+DefaultSetup(void)
+{
+    static const optr names[MAX_PL] = { @StrSpieler1, @StrSpieler2, @StrSpieler3, @StrSpieler4 };
+    word i;
+
+    sSetup.num = 3;
+    sSetup.goal = 3;
+    sSetup.level = LV_EASY;
+    for (i = 0; i < MAX_PL; i++) {
+        strncpy(sSetup.name[i], STR(names[i]), NAME_LEN);
+        sSetup.name[i][NAME_LEN] = 0;
+    }
+}
+
+/* Passt der Eintrag aus der GEOS.INI? */
+static Boolean
+SetupOk(void)
+{
+    return sSetup.level <= LV_HARD && sSetup.num >= 2 && sSetup.num <= MAX_PL &&
+           sSetup.goal && sSetup.goal <= TOWER_MAX;
+}
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_OPEN_APPLICATION (SRProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmstart: Texte sperren, Einstellungen lesen,
+ *              Klaenge anmelden, Farben passend zum Bildschirm waehlen,
+ *              ein angefangenes Spiel fortsetzen, Fenster maximieren.
+ * AUFGERUFEN:  System beim Programmstart
+ * PARAMETER:   attachFlags, launchBlock, extraState (nicht benutzt)
+ ***********************************************************************/
+@method SRProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    DisplayScheme ds;
+    word          w, dc;
+    Boolean       colKnown, full = TRUE;
+    dword         size;                 /* Systemgroesse, nicht benutzt */
+
+    MemLock(OptrToHandle(@StrName));
+    sFont = GrGetDefFontID(&size);
+    sSeed = TimerGetCount() * 40503L + 1;
+
+    /* InitFileReadInteger gibt FALSE zurueck, wenn der Eintrag da ist */
+    if (!InitFileReadInteger(INI_CAT, "Optionen", &w)) sOpts = (byte) w;
+    if (!InitFileReadInteger(INI_CAT, "Vollbild", &w)) full = (w != 0);
+    colKnown = !InitFileReadInteger(INI_CAT, "Farben", &w) && w <= COL_TRUE;
+    if (colKnown) sRgb = (byte) w;
+    if (!InitFileReadInteger(INI_CAT, "Ordnung", &w) && w <= SORT_COL) sSort = (byte) w;
+    if (!ReadBlock("Statistik", &sStat, sizeof(sStat))) memset(&sStat, 0, sizeof(sStat));
+    if (!ReadBlock("Spieler", &sSetup, sizeof(sSetup)) || !SetupOk()) DefaultSetup();
+    SoundInit();
+
+    /* Der Bildschirm muss bekannt sein, bevor das Fenster aufgeht */
+    @call SRApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+    dc = (ds.DS_displayType & DT_DISP_CLASS) >> DT_DISP_CLASS_OFFSET;
+    if (!colKnown) {
+        sRgb = (dc == DC_CF_RGB) ? COL_TRUE :
+               (dc == DC_COLOR_8 || dc == DC_GRAY_8) ? COL_RGB : COL_16;
+    }
+
+    if (!ResumeGame()) {
+        NewGame();
+        sPanel = PN_TITLE;
+    }
+    if (full) @call SRPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED();
+
+    @callsuper();
+
+    @call SRColorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sRgb, FALSE);
+    @call SROptList::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sOpts, 0);
+}
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_CLOSE_APPLICATION (SRProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmende: Zeitgeber anhalten, Klaenge freigeben,
+ *              Einstellungen und ein angefangenes Spiel sichern.
+ * AUFGERUFEN:  System beim Programmende
+ * RUECKGABE:   MemHandle der Oberklasse
+ ***********************************************************************/
+@method SRProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    StopTimer();
+    SoundExit();
+    PackGame();
+    InitFileWriteData(INI_CAT, "Partie", &sGame, sizeof(sGame));
+    InitFileWriteInteger(INI_CAT, "Optionen", sOpts);
+    InitFileWriteInteger(INI_CAT, "Ordnung", sSort);
+    InitFileWriteInteger(INI_CAT, "Farben", sRgb);
+    InitFileWriteInteger(INI_CAT, "Vollbild",
+                         @call SRPrimary::MSG_GEN_DISPLAY_GET_MAXIMIZED() ? 1 : 0);
+    InitFileCommit();
+    MemUnlock(OptrToHandle(@StrName));
+    return @callsuper();
+}
+
+/* Klang spielen: hier im Prozess-Thread, dem die Klaenge gehoeren */
+@method SRProcessClass, MSG_SRP_SOUND
+{
+    PlaySound(snd);
+}
+
+/***********************************************************************
+ *              Inhalt der Ansicht: Groesse, Tastatur
+ ***********************************************************************/
+
+/* Groesse der Ansicht uebernehmen, in den erlaubten Grenzen */
+static void
+TakeSize(word w, word h)
+{
+    W = (w < MIN_W) ? MIN_W : (w > MAX_W) ? MAX_W : (sword) w;
+    H = (h < MIN_H) ? MIN_H : (h > MAX_H) ? MAX_H : (sword) h;
+    if (W == sLaidW && H == sLaidH) return;
+    Layout();
+}
+
+/* GEOS soll das Spielfeld in der neuen Groesse anordnen und zeichnen */
+static void
+FieldInvalid(void)
+{
+    @call SRField::MSG_VIS_MARK_INVALID(VOF_GEOMETRY_INVALID | VOF_IMAGE_INVALID,
+                                        VUM_DELAYED_VIA_UI_QUEUE);
+}
+
+/* Fenster geht auf oder bekommt eine andere Groesse */
+@method SRContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
+{
+    TakeSize(viewWidth, viewHeight);
+    @callsuper();
+    FieldInvalid();
+}
+@method SRContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
+{
+    TakeSize(viewWidth, viewHeight);
+    @callsuper();
+    FieldInvalid();
+}
+
+/* Taste gedrueckt oder losgelassen: ohne Alt/Strg zuerst dem Spielfeld
+ * anbieten. Was es nicht kennt, bekommt die Oberklasse (Menuekuerzel). */
+@method SRContentClass, MSG_META_KBD_CHAR
+{
+    if (!(flags & CF_STATE_KEY) &&
+        !((flags >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))) {
+        if (@call SRField::MSG_SRF_KEY(character, flags)) return;
+    }
+    @callsuper();
+}
+
+/***********************************************************************
+ *              Spielfeld (SRFieldClass): Fenster und Zeichnen
+ ***********************************************************************/
+
+@method SRFieldClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(W, H);
+}
+
+/* Fenster geht auf: ab jetzt wird gezeichnet, die Uhr laeuft */
+@method SRFieldClass, MSG_VIS_OPEN
+{
+    @callsuper();
+    sOpen = TRUE;
+    WakeUp();
+    @call SRView::MSG_META_GRAB_FOCUS_EXCL();
+    @call SRView::MSG_META_GRAB_TARGET_EXCL();
+}
+
+/* Fenster geht zu oder wird zum Symbol: Uhr anhalten, Zeichenflaechen
+ * freigeben */
+@method SRFieldClass, MSG_VIS_CLOSE
+{
+    sOpen = FALSE;
+    StopTimer();
+    ArtFree();
+    CanvasFree();
+    @callsuper();
+}
+
+/* GEOS will einen Teil des Spielfelds neu gezeichnet haben */
+@method SRFieldClass, MSG_VIS_DRAW
+{
+    Rectangle mb;
+
+    orgX = pself->VI_bounds.R_left;
+    orgY = pself->VI_bounds.R_top;
+    if (!sLaidW) return;
+    curGs = gstate;
+    GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(orgX), MakeWWFixed(orgY));
+    GrGetMaskBounds(gstate, &mb);       /* rechts/unten einschliesslich */
+    if (mb.R_right >= mb.R_left && mb.R_bottom >= mb.R_top) {
+        if (ArtInit()) ComposeAround(mb.R_left, mb.R_top, mb.R_right + 1, mb.R_bottom + 1);
+        if (mb.R_right >= bW && mb.R_bottom >= bachB) PaintSide(SIDE_ALL);
+        if (sPanel) PaintPanel();
+    }
+    GrRestoreState(gstate);
+    curGs = NullHandle;
+}
+
+/***********************************************************************
+ *              MSG_SRF_TICK (SRFieldClass)
+ ***********************************************************************
+ * ZWECK:       Der Herzschlag: das Spiel um die vergangene Zeit
+ *              weiterrechnen und das Geaenderte zeichnen.
+ * AUFGERUFEN:  Zeitgeber, siehe ArmTimer
+ * HINWEIS:     Bewegt sich nichts mehr, wird die Uhr nicht neu gestellt.
+ ***********************************************************************/
+@method SRFieldClass, MSG_SRF_TICK
+{
+    dword now = TimerGetCount();
+    word  n;
+
+    sTimerOn = FALSE;
+    sSlow = FALSE;
+    if (!sOpen || !sLaidW) return;
+
+    /* Aus der vergangenen Zeit werden Schritte. Langsame Rechner lassen
+     * Bilder aus, das Spiel bleibt gleich schnell. */
+    n = (now - sLast > 60) ? 60 : (word) (now - sLast);
+    sLast = now;
+    sAcc += n;
+    n = sAcc / STEP_TICKS;
+    sAcc -= n * STEP_TICKS;
+    if (n > MAX_CATCHUP) n = MAX_CATCHUP;
+    while (n--) Step();
+    DrawChanges();
+    n = Busy();
+    if (n) ArmTimer(n == 2 ? STEP_TICKS : SLOW_TICKS);
+    sSlow = (n == 1);
+}
+
+/***********************************************************************
+ *              Spielfeld: Maus und Tastatur
+ ***********************************************************************/
+
+/* Zeiger bewegt */
+@method SRFieldClass, MSG_META_PTR
+{
+    word old = sHover;
+
+    retVal->flags = MRF_PROCESSED;
+    MoveTo(xPosition - pself->VI_bounds.R_left, yPosition - pself->VI_bounds.R_top);
+    if (sHover != old || sDrag != NO_CARD) WakeUp();
+}
+
+/* Maustaste gedrueckt */
+@method SRFieldClass, MSG_META_START_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    @send SRView::MSG_META_GRAB_FOCUS_EXCL();
+    /* Bei Knoepfen und Steinen soll das Loslassen auf jeden Fall hier
+     * ankommen, auch neben dem Fenster */
+    if (PressAt(xPosition - pself->VI_bounds.R_left, yPosition - pself->VI_bounds.R_top)) {
+        @call SRField::MSG_VIS_GRAB_MOUSE();
+    }
+    WakeUp();
+}
+
+/* ... und losgelassen */
+@method SRFieldClass, MSG_META_END_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    if (!sBtn && sDownCard == NO_CARD) return;
+    @call SRField::MSG_VIS_RELEASE_MOUSE();
+    ReleaseAt(xPosition - pself->VI_bounds.R_left, yPosition - pself->VI_bounds.R_top);
+    WakeUp();
+}
+
+static void
+Fullscreen(void)
+{
+    if (@call SRPrimary::MSG_GEN_DISPLAY_GET_MAXIMIZED()) {
+        @call SRPrimary::MSG_GEN_DISPLAY_SET_NOT_MAXIMIZED();
+    } else {
+        @call SRPrimary::MSG_GEN_DISPLAY_SET_MAXIMIZED();
+    }
+}
+
+/* Taste aus MSG_META_KBD_CHAR. RUECKGABE: TRUE = verbraucht.
+ * character: oberes Byte Zeichensatz (CS_CONTROL = Steuertaste) */
+@method SRFieldClass, MSG_SRF_KEY
+{
+    byte    c = (byte) character;
+    Boolean used = TRUE;
+
+    if (flags & CF_RELEASE) return FALSE;
+    if ((character >> 8) == CS_CONTROL && (c == VC_LEFT || c == VC_RIGHT)) {
+        MoveCursor(c == VC_LEFT ? -1 : 1);      /* auch mit Wiederholung */
+        WakeUp();
+        return TRUE;
+    }
+    if (!(flags & CF_FIRST_PRESS)) return FALSE;
+    if ((character >> 8) == CS_CONTROL) {
+        switch (c) {
+        case VC_ENTER:
+            if (sPanel) ClosePanel();
+            else HumanDone();
+            break;
+        case VC_UP:     KeyLay(); break;
+        case VC_DOWN:
+            ClearSel();
+            ClearHint();
+            Arrange();
+            break;
+        case VC_BACKSPACE: HumanUndo(FALSE); break;
+        case VC_ESCAPE:
+            if (sPanel) ClosePanel();
+            else if (sSelN) {
+                ClearSel();
+                ClearHint();
+                Arrange();
+            } else used = FALSE;
+            break;
+        case VC_F1:     HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+                        break;
+        case VC_F2:     @send SRField::MSG_SRF_ASK_NEW(); break;
+        default:        used = FALSE;
+        }
+    } else {
+        switch (c) {
+        case ' ':       KeySelect(); break;
+        case 's': case 'S': HumanDraw(); break;
+        case 'z': case 'Z': HumanUndo(FALSE); break;
+        case 'x': case 'X': HumanUndo(TRUE); break;
+        case 'f': case 'F': SortNow(); break;
+        case 'p': case 'P': HumanTidy(); break;
+        case 'h': case 'H': GiveHint(); break;
+        case 'r': case 'R': TogglePanel(PN_STAT); break;
+        case 'n': case 'N': @send SRField::MSG_SRF_ASK_NEW(); break;
+        case 'v': case 'V': Fullscreen(); break;
+        case 't': case 'T': case 'g': case 'G':
+            sOpts ^= (c == 't' || c == 'T') ? OPT_SOUND : OPT_ALIVE;
+            @call SROptList::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(sOpts, 0);
+            break;
+        default:        used = FALSE;
+        }
+    }
+    WakeUp();
+    return used;
+}
+
+/***********************************************************************
+ *              Spielfeld: Menues
+ ***********************************************************************/
+
+/* Nach einem Menuepunkt gehoert die Tastatur wieder dem Spielfeld */
+#define KEYS_BACK   @send SRView::MSG_META_GRAB_FOCUS_EXCL()
+
+/* Die Namensfelder im Dialog "Neues Spiel" */
+static const optr nameField[MAX_PL] = { @SRName1, @SRName2, @SRName3, @SRName4 };
+
+/* Nur die Namen der Mitspieler freigeben, die es gibt */
+static void
+DialogState(word num)
+{
+    word i;
+    optr o;
+
+    for (i = 0; i < MAX_PL; i++) {
+        o = nameField[i];
+        if (i < num) @call o::MSG_GEN_SET_ENABLED(VUM_NOW);
+        else @call o::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+/* Dialog mit den letzten Einstellungen fuellen und zeigen */
+@method SRFieldClass, MSG_SRF_ASK_NEW
+{
+    word i;
+    optr o;
+
+    for (i = 0; i < MAX_PL; i++) {
+        o = nameField[i];
+        @call o::MSG_VIS_TEXT_REPLACE_ALL_PTR(sSetup.name[i], 0);
+    }
+    @call SRNumList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSetup.num, FALSE);
+    @call SRLevelList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSetup.level, FALSE);
+    @call SRGoalList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sSetup.goal, FALSE);
+    DialogState(sSetup.num);
+    @call SRNewDialog::MSG_GEN_INTERACTION_INITIATE();
+}
+
+/* Im Dialog wurde eine andere Zahl gewaehlt */
+@method SRFieldClass, MSG_SRF_DIALOG
+{
+    DialogState(@call SRNumList::MSG_GEN_ITEM_GROUP_GET_SELECTION());
+}
+
+/***********************************************************************
+ *              MSG_SRF_START (SRFieldClass)
+ ***********************************************************************
+ * ZWECK:       "Spiel beginnen": Dialog auslesen, Einstellungen sichern
+ *              und ein neues Spiel anfangen.
+ * HINWEIS:     Ein leerer Name wird durch den Namen vom ersten Start
+ *              ersetzt.
+ ***********************************************************************/
+@method SRFieldClass, MSG_SRF_START
+{
+    static Setup old;
+    word i;
+    optr o;
+
+    old = sSetup;
+    DefaultSetup();
+    for (i = 0; i < MAX_PL; i++) {
+        o = nameField[i];
+        @call o::MSG_VIS_TEXT_GET_ALL_PTR(old.name[i]);
+        if (old.name[i][0]) strcpy(sSetup.name[i], old.name[i]);
+    }
+    sSetup.num = (byte) @call SRNumList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSetup.level = (byte) @call SRLevelList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    sSetup.goal = (byte) @call SRGoalList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (!SetupOk()) sSetup.num = sSetup.goal = 3;
+    InitFileWriteData(INI_CAT, "Spieler", &sSetup, sizeof(sSetup));
+    NewGame();
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_DONE
+{
+    HumanDone();
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_DRAW
+{
+    HumanDraw();
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_BACK
+{
+    HumanUndo(FALSE);
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_RESET
+{
+    HumanUndo(TRUE);
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_TIDY
+{
+    HumanTidy();
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_HINT
+{
+    GiveHint();
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_SORT
+{
+    SortNow();
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_STAT
+{
+    TogglePanel(PN_STAT);
+    KEYS_BACK;
+    WakeUp();
+}
+
+@method SRFieldClass, MSG_SRF_FULLSCREEN
+{
+    Fullscreen();
+    KEYS_BACK;
+}
+
+@method SRFieldClass, MSG_SRF_CLEAR_STAT
+{
+    memset(&sStat, 0, sizeof(sStat));
+    InitFileWriteData(INI_CAT, "Statistik", &sStat, sizeof(sStat));
+    InitFileCommit();
+    if (sPanel == PN_STAT) sPanelNew = TRUE;
+    WakeUp();
+}
+
+/* Schalter aus dem Menue Optionen */
+@method SRFieldClass, MSG_SRF_SET_OPTIONS
+{
+    sOpts = (byte) selectedBooleans;
+    WakeUp();
+}
+
+/* Anderer Farbsatz: Mischtabelle neu laden, alles neu zeichnen */
+@method SRFieldClass, MSG_SRF_SET_COLORS
+{
+    sRgb = (byte) selection;
+    ArtFree();
+    sFull = TRUE;
+    WakeUp();
+}

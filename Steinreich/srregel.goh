@@ -1,0 +1,905 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  DATEI:     srregel.goh  -  Steine, Regeln, Computergegner
+ *
+ *  Nur Regeln, keine Grafik: tools/pruefe_regel.c uebersetzt diese Datei
+ *  auch auf dem PC und laesst dort Computer gegen Computer spielen.
+ *
+ *  106 Steine, jeder hat eine feste Nummer:
+ *        0 .. 103    Zahlen 1 .. 13 in vier Farben, jede zweimal
+ *      104 .. 105    Glueckskaefer (Joker): ersetzt jeden Stein
+ *
+ *  Der Tisch ist ein Raster aus ROWS x COLS Feldern. Steine, die in einer
+ *  Zeile ohne Luecke nebeneinander liegen, sind eine Reihe. Mehr merkt sich
+ *  das Programm nicht; ScanBoard sucht die Reihen jedesmal neu. Gueltig ist
+ *  eine Reihe (siehe MeldValue) als
+ *      Gruppe   3 oder 4 gleiche Zahlen, jede in einer anderen Farbe
+ *      Folge    3 oder mehr aufsteigende Zahlen einer Farbe
+ *
+ ***********************************************************************/
+
+#pragma code_seg("RuleCode")
+
+#define NUM_CARDS   106
+#define FIRST_BUG   104
+#define IS_BUG(c)   ((c) >= FIRST_BUG)
+#define NUM(c)      ((c) / 8 + 1)           /* Zahl eines Steins, 1 .. 13 */
+#define COL(c)      (((c) >> 1) & 3)        /* seine Farbe 0 .. 3 */
+#define NO_CARD     0xff
+
+#define MAX_PL      4
+#define MAX_HAND    60          /* mehr passen nicht auf ein Brett */
+#define DEAL_NUM    14          /* so viele Steine bekommt jeder */
+#define FIRST_PTS   30          /* so viel muss die Erstauslage zaehlen */
+#define BUG_PTS     30          /* Kaefer, der am Ende uebrig ist */
+
+#define COLS        20
+#define ROWS        9
+#define CELLS       (COLS * ROWS)
+
+/* Spielstaerken */
+#define LV_EASY     0
+#define LV_MID      1
+#define LV_HARD     2
+
+/* ---------- Spielstand; steht so auch in der GEOS.INI ---------- */
+
+#define NAME_LEN    12
+typedef struct {
+    byte    version;                        /* GAME_VERSION */
+    byte    running;                        /* TRUE = noch nicht zu Ende */
+    byte    num, cur;                       /* Spieler; wer dran ist */
+    byte    first;                          /* wer die Runde begonnen hat */
+    byte    level;                          /* LV_... */
+    byte    phase;                          /* PH_PLAY oder etwas anderes */
+    byte    goal;                           /* so viele Steine auf den Turm */
+    byte    passes;                         /* so oft hintereinander gepasst */
+    byte    winner;                         /* wer die letzte Runde gewann */
+    byte    did;                            /* in diesem Zug schon gelegt */
+    word    round;
+    byte    out[MAX_PL];                    /* hat seine Erstauslage geschafft */
+    byte    tower[MAX_PL];                  /* Steine auf dem Turm */
+    word    score[MAX_PL];                  /* gewonnene Punkte */
+    word    plus[MAX_PL];                   /* Wert der Steine am Rundenende */
+    byte    handN[MAX_PL];
+    byte    hand[MAX_PL][MAX_HAND];
+    byte    pileN;
+    byte    pile[NUM_CARDS];                /* der Beutel */
+    byte    board[CELLS];                   /* der Tisch, NO_CARD = leer */
+    char    name[MAX_PL][NAME_LEN + 1];
+} Game;
+static Game    sGame;
+
+static dword   sSeed = 1;
+static word
+Rnd(word n)                                 /* 0 .. n - 1 */
+{
+    sSeed = sSeed * 1103515245L + 12345;
+    return (word) ((sSeed >> 16) & 0x7fff) % n;
+}
+
+/***********************************************************************
+ *              Beutel und Haende
+ ***********************************************************************/
+
+/* Neue Runde: Beutel schuetteln, jeder zieht 14 Steine */
+static void
+DealCards(void)
+{
+    word i, k, p;
+    byte t;
+
+    for (i = 0; i < NUM_CARDS; i++) sGame.pile[i] = (byte) i;
+    for (i = NUM_CARDS; i > 1; i--) {
+        k = Rnd(i);
+        t = sGame.pile[i - 1];
+        sGame.pile[i - 1] = sGame.pile[k];
+        sGame.pile[k] = t;
+    }
+    sGame.pileN = NUM_CARDS;
+    for (i = 0; i < CELLS; i++) sGame.board[i] = NO_CARD;
+    for (p = 0; p < MAX_PL; p++) {
+        sGame.handN[p] = 0;
+        sGame.out[p] = FALSE;
+        sGame.plus[p] = 0;
+    }
+    for (i = 0; i < DEAL_NUM; i++) {
+        for (p = 0; p < sGame.num; p++) {
+            sGame.hand[p][sGame.handN[p]++] = sGame.pile[--sGame.pileN];
+        }
+    }
+    sGame.passes = 0;
+}
+
+/* Stein an Stelle i aus der Hand nehmen */
+static byte
+TakeOut(word p, word i)
+{
+    byte c = sGame.hand[p][i];
+
+    for (sGame.handN[p]--; i < sGame.handN[p]; i++) sGame.hand[p][i] = sGame.hand[p][i + 1];
+    return c;
+}
+
+/* Hand ordnen. byCol: erst nach Farbe, dann nach Zahl (fuer Folgen); sonst
+ * umgekehrt (fuer Gruppen). Kaefer stehen rechts. */
+static void
+SortHand(word p, Boolean byCol)
+{
+    byte *h = sGame.hand[p], c;
+    word  i, k, v, w;
+
+#define SORTKEY(c)  (IS_BUG(c) ? 1000 + (c) : \
+                     byCol ? COL(c) * 100 + NUM(c) : NUM(c) * 8 + COL(c))
+    for (i = 1; i < sGame.handN[p]; i++) {
+        c = h[i];
+        v = SORTKEY(c);
+        for (k = i; k; k--) {
+            w = SORTKEY(h[k - 1]);
+            if (w <= v) break;
+            h[k] = h[k - 1];
+        }
+        h[k] = c;
+    }
+}
+
+/* Wert der Steine, die p noch hat */
+static word
+HandSum(word p)
+{
+    word i, s = 0;
+    byte c;
+
+    for (i = 0; i < sGame.handN[p]; i++) {
+        c = sGame.hand[p][i];
+        s += IS_BUG(c) ? BUG_PTS : NUM(c);
+    }
+    return s;
+}
+
+/* Runde zu Ende. Es gewinnt, wer keine Steine mehr hat; ist der Beutel leer
+ * und keiner kann mehr, der mit dem kleinsten Rest. Er bekommt, was die
+ * anderen noch auf der Hand haben, und einen Stein auf seinen Turm. */
+static void
+ScoreRound(void)
+{
+    word p, w = 0;
+
+    for (p = 0; p < sGame.num; p++) {
+        sGame.plus[p] = HandSum(p);
+        if (sGame.plus[p] < sGame.plus[w] ||
+            (sGame.plus[p] == sGame.plus[w] && sGame.handN[p] < sGame.handN[w])) w = p;
+    }
+    sGame.winner = (byte) w;
+    for (p = 0; p < sGame.num; p++) if (p != w) sGame.score[w] += sGame.plus[p];
+    sGame.tower[w]++;
+}
+
+/* Platz von Spieler p, ab 1: hoeherer Turm, dann mehr Punkte; bei
+ * Gleichstand haben beide denselben */
+static word
+PlaceOf(word p)
+{
+    word i, n = 1;
+
+    for (i = 0; i < sGame.num; i++) {
+        if (sGame.tower[i] > sGame.tower[p] ||
+            (sGame.tower[i] == sGame.tower[p] && sGame.score[i] > sGame.score[p])) n++;
+    }
+    return n;
+}
+
+/***********************************************************************
+ *              MeldValue
+ ***********************************************************************
+ * ZWECK:       Ist das eine gueltige Reihe?
+ * PARAMETER:   t, n    die Steine von links nach rechts
+ * RUECKGABE:   0 = nein, sonst ihr Wert; ein Kaefer zaehlt so viel wie der
+ *              Stein, den er ersetzt
+ ***********************************************************************/
+static word
+MeldValue(const byte *t, word n)
+{
+    word    i, val, start = 0, num = 0, col = 0, used = 0;
+    Boolean group, run = TRUE;
+
+    if (n < 3 || n > 13) return 0;
+    group = (n <= 4);
+    for (i = 0; i < n; i++) {
+        if (IS_BUG(t[i])) continue;
+        if (!num) {                         /* der erste echte Stein */
+            num = NUM(t[i]);
+            col = COL(t[i]);
+            if (num <= i || num - i + n - 1 > 13) run = FALSE;
+            start = num - i;
+        }
+        if (NUM(t[i]) != num || (used & (1 << COL(t[i])))) group = FALSE;
+        used |= 1 << COL(t[i]);
+        if (COL(t[i]) != col || NUM(t[i]) != start + i) run = FALSE;
+    }
+    if (!num) return 0;
+    val = run ? n * start + n * (n - 1) / 2 : 0;
+    if (group && n * num > val) val = n * num;
+    return val;
+}
+
+/* Steine einer Folge der Reihe nach ordnen, Kaefer in die Luecken, uebrige
+ * ans Ende. Wird nichts Gueltiges daraus, bleibt alles, wie es war. */
+static void
+Normalize(byte *t, word n)
+{
+    byte s[13], o[13], c;
+    word i, k, m = 0, bugs = 0, v;
+
+    if (n < 3 || n > 13 || MeldValue(t, n)) return;
+    for (i = 0; i < n; i++) {               /* Zahlen sortieren */
+        c = t[i];
+        if (IS_BUG(c)) {
+            bugs++;
+            continue;
+        }
+        for (k = m++; k && s[k - 1] > c; k--) s[k] = s[k - 1];
+        s[k] = c;
+    }
+    if (!m) return;
+    v = NUM(s[0]);                          /* naechste erwartete Zahl */
+    for (i = k = 0; i < m; i++, v++) {
+        while (NUM(s[i]) > v && bugs) {
+            o[k++] = NO_CARD;
+            bugs--;
+            v++;
+        }
+        o[k++] = s[i];
+    }
+    while (bugs) {                          /* rechts anfuegen, sonst links */
+        if (v <= 13) {
+            o[k++] = NO_CARD;
+            v++;
+        } else {
+            for (i = k++; i; i--) o[i] = o[i - 1];
+            o[0] = NO_CARD;
+        }
+        bugs--;
+    }
+    for (i = k = 0; i < n; i++) {           /* die Kaefer selbst einsetzen */
+        if (o[i] != NO_CARD) continue;
+        while (!IS_BUG(t[k])) k++;
+        o[i] = t[k++];
+    }
+    if (!MeldValue(o, n)) return;
+    for (i = 0; i < n; i++) t[i] = o[i];
+}
+
+/***********************************************************************
+ *              Der Tisch
+ ***********************************************************************/
+
+/* Alle Reihen auf dem Tisch, gueltig oder nicht; gefuellt von ScanBoard */
+#define MAX_M       (ROWS * COLS / 2)
+static byte    mAt[MAX_M];                  /* Feld des ersten Steins */
+static byte    mLen[MAX_M];
+static word    mVal[MAX_M];                 /* MeldValue */
+static word    mN;
+
+static void
+ScanBoard(void)
+{
+    word i, e, n;
+
+    mN = 0;
+    for (i = 0; i < CELLS; i += n) {
+        n = 1;
+        if (sGame.board[i] == NO_CARD) continue;
+        e = COLS - i % COLS;                /* bis zum Ende der Zeile */
+        while (n < e && sGame.board[i + n] != NO_CARD) n++;
+        mAt[mN] = (byte) i;
+        mLen[mN] = (byte) n;
+        mVal[mN] = MeldValue(sGame.board + i, n);
+        mN++;
+    }
+}
+
+/* Sind alle Reihen gueltig? (nach ScanBoard) */
+static Boolean
+BoardOk(void)
+{
+    word i;
+    for (i = 0; i < mN; i++) if (!mVal[i]) return FALSE;
+    return TRUE;
+}
+
+/* Ist ab Feld at Platz fuer n Steine, mit einer Luecke links und right
+ * Luecken rechts? */
+static Boolean
+CanPlace(word at, word n, word right)
+{
+    word x = at % COLS, e;
+
+    if (at >= CELLS || x + n > COLS) return FALSE;
+    if (x && sGame.board[at - 1] != NO_CARD) return FALSE;
+    e = x + n + right;
+    if (e > COLS) e = COLS;
+    for (; x < e; x++, at++) if (sGame.board[at] != NO_CARD) return FALSE;
+    return TRUE;
+}
+
+/* Freier Platz fuer n Steine oder NO_CARD. Von der Mitte des Tisches nach
+ * aussen; zuerst mit Platz zum Weiterbauen. */
+static word
+FindSpace(word n)
+{
+    static const byte rows[ROWS] = { 4, 3, 5, 2, 6, 1, 7, 0, 8 };
+    word pass, r, x;
+
+    for (pass = 0; pass < 2; pass++) {
+        for (r = 0; r < ROWS; r++) {
+            for (x = 1 - pass; x + n <= COLS; x++) {
+                if (CanPlace(rows[r] * COLS + x, n, 2 - pass)) return rows[r] * COLS + x;
+            }
+        }
+    }
+    return NO_CARD;
+}
+
+/* Tisch aufraeumen: alle Reihen neu und dicht setzen, lange zuerst.
+ * RUECKGABE: FALSE = passt nicht, dann bleibt alles liegen */
+static byte    tdOld[CELLS];
+static Boolean
+Tidy(void)
+{
+    word i, k, n, at;
+
+    ScanBoard();
+    for (i = 0; i < CELLS; i++) {
+        tdOld[i] = sGame.board[i];
+        sGame.board[i] = NO_CARD;
+    }
+    for (n = COLS; n; n--) {
+        for (i = 0; i < mN; i++) {
+            if (mLen[i] != n) continue;
+            at = NO_CARD;                   /* dicht: Feld fuer Feld suchen */
+            for (k = 0; k < CELLS && at == NO_CARD; k++) if (CanPlace(k, n, 1)) at = k;
+            if (at == NO_CARD) {
+                for (i = 0; i < CELLS; i++) sGame.board[i] = tdOld[i];
+                return FALSE;
+            }
+            for (k = 0; k < n; k++) sGame.board[at + k] = tdOld[mAt[i] + k];
+        }
+    }
+    ScanBoard();
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Steine auf Reihen verteilen
+ ***********************************************************************
+ *  Zwei Fragen stellt der Computer:
+ *      CoverAll    Lassen sich diese Steine restlos auf gueltige Reihen
+ *                  verteilen?  (Umbauen auf dem Tisch)
+ *      BestHand    Welche Reihen ergeben die Steine einer Hand, und was
+ *                  bringt am meisten?
+ *  Beide zaehlen die Steine in ctNum[] und arbeiten sich mit TryTile vom
+ *  kleinsten Stein nach oben: Er wird Teil einer Gruppe oder beginnt eine
+ *  Folge. Folgen werden hoechstens fuenf lang versucht, denn jede laengere
+ *  laesst sich daraus zusammensetzen; MergeRuns macht das hinterher.
+ ***********************************************************************/
+
+#define RES_MAX     20                      /* so viele neue Reihen */
+typedef struct {
+    byte    n;                              /* Zahl der Steine */
+    byte    run;                            /* Folge, sonst Gruppe */
+    byte    num, col;                       /* erste Zahl; Farbe der Folge */
+    byte    mask;                           /* Farben der Gruppe */
+    byte    bugs;                           /* Folge: Bit je Stelle, wo ein
+                                             * Kaefer steht; Gruppe: Anzahl */
+} Res;
+static Res     rs[RES_MAX];                 /* wird gerade probiert */
+static word    rsN;
+static Res     best[RES_MAX];               /* beste Loesung */
+static word    bestN, bestVal;
+
+static byte    ctNum[16][4];                /* [Zahl][Farbe]: noch zu verteilen */
+static word    ctBugs, ctLeft;              /* Kaefer; echte Steine */
+static word    ctNodes;                     /* so viele Versuche noch */
+static Boolean ctSkip;                      /* BestHand: Rest darf bleiben */
+static Boolean ctFirst;                     /* ... es geht um die Erstauslage */
+static Boolean ctSave;                      /* ... Kaefer lieber behalten */
+static word    ctTiles, ctPts, ctUsed;      /* bisher: Steine, Punkte, Kaefer */
+static word    ctAll;                       /* so viele Steine hat die Hand */
+static word    ctNeed = FIRST_PTS;          /* so viel muss die Erstauslage noch
+                                             * bringen; nur der Tipp aendert es */
+
+/* Was ist die bisherige Aufteilung wert? */
+static void
+RateHand(void)
+{
+    word v, i;
+
+    if (ctFirst && ctPts < ctNeed) return;
+    if (!ctTiles) return;
+    v = 100 + ctTiles * 8 - ctUsed * (ctSave ? 30 : 12);
+    if (ctTiles == ctAll) v += 1000;        /* damit ist die Runde gewonnen */
+    if (v <= bestVal) return;
+    bestVal = v;
+    bestN = rsN;
+    for (i = 0; i < rsN; i++) best[i] = rs[i];
+}
+
+/* Uebrige Kaefer an fertige Reihen haengen. RUECKGABE: TRUE = alle weg */
+static Boolean
+PlaceBugs(void)
+{
+    word i, k, left = ctBugs, room = 0;
+    Res *r;
+
+    if (!left) return TRUE;
+    for (i = 0; i < rsN; i++) {             /* erst nachsehen, ob es reicht */
+        r = &rs[i];
+        if (!r->run) room += 4 - r->n;
+        else for (k = r->n; k < 8 && r->num + k <= 13; k++) room++;
+    }
+    if (room < left) return FALSE;
+    for (i = 0; i < rsN && left; i++) {
+        r = &rs[i];
+        if (r->run) {
+            while (left && r->num + r->n <= 13 && r->n < 8) {
+                r->bugs |= 1 << r->n;
+                r->n++;
+                left--;
+            }
+        } else if (r->n == 3) {
+            r->bugs++;
+            r->n++;
+            left--;
+        }
+    }
+    return left == 0;
+}
+
+/* Den kleinsten Stein ab (v, c) unterbringen. RUECKGABE: TRUE = fertig
+ * (nur bei CoverAll; BestHand probiert immer alles) */
+static Boolean
+TryTile(word v, word c)
+{
+    word i, k, n, need, m;
+    Res *r;
+
+    if (!ctNodes) return FALSE;
+    ctNodes--;
+    if (ctSkip) RateHand();
+    while (v <= 13 && !ctNum[v][c]) if (++c == 4) { c = 0; v++; }
+    if (v > 13) return !ctSkip && PlaceBugs();
+    if (rsN == RES_MAX) return FALSE;
+    r = &rs[rsN];
+
+    /* Folge mit dem Stein als erstem; mit Kaefern davor nur, wenn hinten
+     * kein Platz mehr ist */
+    for (k = 0; k <= ctBugs && k < v; k++) {
+        if (k && v < 12) break;
+        r->run = TRUE;
+        r->num = (byte) (v - k);
+        r->col = (byte) c;
+        r->bugs = (byte) ((1 << k) - 1);
+        ctBugs -= k;
+        need = k;                           /* so viele Kaefer stecken drin */
+        for (n = k; n < 5 && v - k + n <= 13; ) {
+            m = v - k + n;                  /* naechste Zahl der Folge */
+            if (ctNum[m][c]) {
+                ctNum[m][c]--;
+                ctLeft--;
+            } else if (ctBugs) {
+                ctBugs--;
+                need++;
+                r->bugs |= 1 << n;
+            } else break;
+            n++;
+            if (n < 3) continue;
+            r->n = (byte) n;
+            m = n * (v - k) + n * (n - 1) / 2;
+            rsN++;
+            ctTiles += n;
+            ctPts += m;
+            ctUsed += need;
+            if (TryTile(v, c)) return TRUE;
+            ctUsed -= need;
+            ctPts -= m;
+            ctTiles -= n;
+            rsN--;
+            /* PlaceBugs und tiefere Aufrufe lassen rs[rsN] unveraendert */
+        }
+        while (n > k) {                     /* alles zuruecklegen */
+            n--;
+            if (r->bugs & (1 << n)) ctBugs++;
+            else {
+                ctNum[v - k + n][c]++;
+                ctLeft++;
+            }
+        }
+        ctBugs += k;
+    }
+
+    /* Gruppe: der Stein und beliebige der hoeheren Farben */
+    ctNum[v][c]--;
+    ctLeft--;
+    for (m = 0; m < 8; m++) {               /* Bit i = Farbe c + 1 + i */
+        n = 1;
+        k = 1 << c;
+        for (i = 0; i < 3; i++) {
+            if (!(m & (1 << i))) continue;
+            if (c + 1 + i > 3 || !ctNum[v][c + 1 + i]) break;
+            k |= 1 << (c + 1 + i);
+            n++;
+        }
+        if (i < 3) continue;
+        need = (n < 3) ? 3 - n : 0;
+        if (need > ctBugs) continue;
+        for (i = c + 1; i < 4; i++) if (k & (1 << i)) ctNum[v][i]--;
+        ctLeft -= n - 1;
+        ctBugs -= need;
+        r->run = FALSE;
+        r->n = (byte) (n + need);
+        r->num = (byte) v;
+        r->col = 0;
+        r->mask = (byte) k;
+        r->bugs = (byte) need;
+        rsN++;
+        ctTiles += n + need;
+        ctPts += (n + need) * v;
+        ctUsed += need;
+        if (TryTile(v, c)) return TRUE;
+        ctUsed -= need;
+        ctPts -= (n + need) * v;
+        ctTiles -= n + need;
+        rsN--;
+        ctBugs += need;
+        ctLeft += n - 1;
+        for (i = c + 1; i < 4; i++) if (k & (1 << i)) ctNum[v][i]++;
+    }
+    if (ctSkip) TryTile(v, c);              /* er bleibt auf der Hand */
+    ctNum[v][c]++;
+    ctLeft++;
+    return FALSE;
+}
+
+/* Folgen, die aneinander passen, zu einer verbinden */
+static void
+MergeRuns(Res *q, word *count)
+{
+    word i, k;
+
+    for (i = 0; i < *count; i++) {
+        for (k = 0; k < *count; k++) {
+            if (i == k || !q[i].run || !q[k].run || q[i].col != q[k].col ||
+                q[i].num + q[i].n != q[k].num || (q[k].bugs && q[i].n + q[k].n > 8)) continue;
+            q[i].bugs |= (byte) (q[k].bugs << q[i].n);
+            q[i].n += q[k].n;
+            q[k] = q[--*count];
+            i = (word) -1;                  /* noch einmal von vorn */
+            break;
+        }
+    }
+}
+
+static void
+ClearCount(void)
+{
+    word i;
+
+    for (i = 0; i < 16; i++) ctNum[i][0] = ctNum[i][1] = ctNum[i][2] = ctNum[i][3] = 0;
+    ctBugs = ctLeft = rsN = 0;
+    ctTiles = ctPts = ctUsed = 0;
+}
+
+static void
+CountTile(byte c)
+{
+    if (IS_BUG(c)) ctBugs++;
+    else {
+        ctNum[NUM(c)][COL(c)]++;
+        ctLeft++;
+    }
+}
+
+/***********************************************************************
+ *              Plan: was als naechstes auf den Tisch kommt
+ ***********************************************************************/
+
+typedef struct {
+    byte    handN, hand[MAX_HAND];          /* Steine aus der Hand */
+    byte    oldN, old[3];                   /* Felder der Reihen, die umgebaut
+                                             * werden */
+    byte    resN;                           /* neue Reihen: Laenge und Steine */
+    byte    len[RES_MAX];
+    byte    tile[CELLS / 2];
+} Plan;
+static Plan    plan;
+
+/* Aus den Reihen q[] (Zahl und Farbe) werden Steine: src sind die, die zur
+ * Verfuegung stehen. Benutzte werden dort zu NO_CARD. */
+static void
+FillPlan(const Res *q, word count, byte *src, word srcN)
+{
+    word i, k, s, n, v, c, bug, at = 0, bugs;
+
+    plan.resN = (byte) count;
+    for (i = 0; i < count; i++, q++) {
+        plan.len[i] = q->n;
+        n = 0;
+        c = 0;
+        bugs = q->run ? 0 : q->n - q->bugs;         /* ab hier Kaefer */
+        for (k = 0; k < q->n; k++) {
+            if (q->run) {
+                v = q->num + k;
+                c = q->col;
+                bug = (k < 8) ? (q->bugs >> k) & 1 : 0;
+            } else {
+                v = q->num;
+                bug = (k >= bugs);
+                if (!bug) {
+                    while (!(q->mask & (1 << c))) c++;
+                }
+            }
+            for (s = 0; s < srcN; s++) {
+                if (src[s] == NO_CARD) continue;
+                if (IS_BUG(src[s]) ? bug : (!bug && NUM(src[s]) == v && COL(src[s]) == c)) break;
+            }
+            if (s < srcN) {
+                plan.tile[at + n++] = src[s];
+                src[s] = NO_CARD;
+            }
+            if (!q->run) c++;
+        }
+        at += q->n;
+    }
+}
+
+/***********************************************************************
+ *              BestHand
+ ***********************************************************************
+ * ZWECK:       Reihen nur aus Steinen der Hand von p suchen; das Ergebnis
+ *              steht in plan.
+ * PARAMETER:   save    Kaefer nur hergeben, wenn es sich sehr lohnt
+ * RUECKGABE:   Punkte der gefundenen Reihen, 0 = keine. Vor der Erstauslage
+ *              zaehlen nur Funde ab 30 Punkten.
+ ***********************************************************************/
+static word
+BestHand(word p, Boolean save)
+{
+    static byte src[MAX_HAND];
+    word i, at, pts, n = sGame.handN[p];
+
+    ClearCount();
+    for (i = 0; i < n; i++) {
+        src[i] = sGame.hand[p][i];
+        CountTile(src[i]);
+    }
+    ctSkip = TRUE;
+    ctFirst = !sGame.out[p];
+    ctSave = save;
+    ctAll = n;
+    ctNodes = 3000;
+    bestN = bestVal = 0;
+    TryTile(1, 0);
+    if (!bestN) return 0;
+    MergeRuns(best, &bestN);
+    FillPlan(best, bestN, src, n);
+    plan.oldN = 0;
+    plan.handN = 0;
+    for (i = at = pts = 0; i < bestN; i++) {
+        pts += MeldValue(plan.tile + at, plan.len[i]);
+        at += plan.len[i];
+    }
+    for (i = 0; i < at; i++) plan.hand[plan.handN++] = plan.tile[i];
+    return pts;
+}
+
+/* Lassen sich die Steine src[0 .. n - 1] restlos verteilen? Dann steht das
+ * Ergebnis in plan (Reihen und Steine). */
+static Boolean
+CoverAll(byte *src, word n)
+{
+    word i;
+
+    ClearCount();
+    for (i = 0; i < n; i++) CountTile(src[i]);
+    ctSkip = FALSE;
+    ctNodes = 300;
+    if (!TryTile(1, 0)) return FALSE;
+    MergeRuns(rs, &rsN);
+    FillPlan(rs, rsN, src, n);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              SearchTable
+ ***********************************************************************
+ * ZWECK:       Suchen, wie p Steine aus der Hand mit Reihen auf dem Tisch
+ *              verbinden kann, notfalls durch Umbauen.
+ * VORGEHEN:    Stufe fuer Stufe schwieriger, siehe scStage:
+ *                  0   ein Stein, eine Reihe
+ *                  1   zwei Steine, eine Reihe
+ *                  2   ein Stein, zwei Reihen
+ *                  3   zwei Steine, zwei Reihen
+ *                  4   ein Stein, drei Reihen
+ *              Das kann dauern. Darum hoert ein Aufruf nach einiger Arbeit
+ *              auf und macht beim naechsten dort weiter; SearchReset faengt
+ *              von vorn an.
+ * RUECKGABE:   S_MORE = noch einmal rufen, S_FOUND = plan ist fertig,
+ *              S_NONE = es geht nichts
+ ***********************************************************************/
+#define S_MORE      0
+#define S_FOUND     1
+#define S_NONE      2
+#define WORK_MAX    1500                    /* Versuche je Aufruf */
+static byte    scStage, scA, scB;           /* Stufe; Steine in der Hand */
+
+static void
+SearchReset(void)
+{
+    scStage = scA = scB = 0;
+}
+
+/* Koennten zwei Steine in dieselbe Reihe gehoeren? */
+static Boolean
+Near(byte a, byte b)
+{
+    sword d;
+
+    if (IS_BUG(a) || IS_BUG(b)) return TRUE;
+    d = (sword) NUM(a) - (sword) NUM(b);
+    if (!d) return COL(a) != COL(b);
+    return COL(a) == COL(b) && d >= -2 && d <= 2;
+}
+
+/* Dieselbe Frage fuer Stein c und Reihe m */
+static Boolean
+NearMeld(byte c, word m)
+{
+    word i;
+
+    for (i = 0; i < mLen[m]; i++) if (Near(c, sGame.board[mAt[m] + i])) return TRUE;
+    return FALSE;
+}
+
+/* Steine a, b (oder NO_CARD) mit den Reihen m[0 .. n - 1] verbinden */
+static Boolean
+TryMelds(byte a, byte b, const byte *m, word n)
+{
+    static byte src[64];
+    word i, k, c = 0;
+
+    for (i = 0; i < n; i++) {
+        if (c + mLen[m[i]] > 60) return FALSE;
+        for (k = 0; k < mLen[m[i]]; k++) src[c++] = sGame.board[mAt[m[i]] + k];
+    }
+    src[c++] = a;
+    if (b != NO_CARD) src[c++] = b;
+    if (!CoverAll(src, c)) return FALSE;
+    plan.oldN = (byte) n;
+    for (i = 0; i < n; i++) plan.old[i] = mAt[m[i]];
+    plan.handN = 1;
+    plan.hand[0] = a;
+    if (b != NO_CARD) plan.hand[plan.handN++] = b;
+    return TRUE;
+}
+
+static word
+SearchTable(word p, word level)
+{
+    static const byte two[5] = { 0, 1, 0, 1, 0 };       /* zwei Steine? */
+    static const byte melds[5] = { 1, 1, 2, 2, 3 };
+    static const byte last[3] = { 0, 2, 4 };            /* je Staerke */
+    byte *h = sGame.hand[p], rel[12], m[3], a, b;
+    word  n = sGame.handN[p], work = 0, relN, i, k, q;
+
+    ScanBoard();
+    for (;;) {
+        if (work > WORK_MAX) return S_MORE;
+        if (scStage > last[level]) return S_NONE;
+        if (scA >= n || (two[scStage] && scA + 1 >= n)) {
+            scStage++;
+            scA = scB = 0;
+            continue;
+        }
+        a = h[scA];
+        b = NO_CARD;
+        if (two[scStage]) {
+            if (scB <= scA) scB = scA + 1;
+            if (scB >= n) {
+                scA++;
+                scB = 0;
+                continue;
+            }
+            b = h[scB++];
+        } else scA++;
+        work += 5;
+        if (level == LV_EASY && Rnd(3) == 0) continue;       /* uebersieht manches */
+        /* den Kaefer nicht verschwenden */
+        if (n > 3 && (IS_BUG(a) || (b != NO_CARD && IS_BUG(b)))) continue;
+        if (b != NO_CARD && !Near(a, b) && melds[scStage] == 1) continue;
+
+        relN = 0;                           /* Reihen, die in Frage kommen */
+        for (i = 0; i < mN && relN < sizeof(rel); i++) {
+            if (NearMeld(a, i) || (b != NO_CARD && NearMeld(b, i))) rel[relN++] = (byte) i;
+        }
+        for (i = 0; i < relN; i++) {
+            m[0] = rel[i];
+            if (melds[scStage] == 1) {
+                if (TryMelds(a, b, m, 1)) return S_FOUND;
+                work += 300 - ctNodes;
+                continue;
+            }
+            for (k = i + 1; k < relN; k++) {
+                m[1] = rel[k];
+                if (melds[scStage] == 2) {
+                    if (TryMelds(a, b, m, 2)) return S_FOUND;
+                    work += 300 - ctNodes;
+                    continue;
+                }
+                for (q = k + 1; q < relN; q++) {
+                    m[2] = rel[q];
+                    if (TryMelds(a, b, m, 3)) return S_FOUND;
+                    work += 300 - ctNodes;
+                }
+            }
+        }
+    }
+}
+
+/***********************************************************************
+ *              ApplyPlan
+ ***********************************************************************
+ * ZWECK:       Den Plan ausfuehren: alte Reihen vom Tisch, Steine aus der
+ *              Hand von p, neue Reihen hinlegen. Jede bleibt moeglichst
+ *              dort, wo ihre Steine schon lagen.
+ * RUECKGABE:   FALSE = kein Platz; dann ist nichts geschehen
+ ***********************************************************************/
+static Boolean
+ApplyPlan(word p)
+{
+    static byte old[CELLS];
+    word    i, k, j, n, at, pos, src;
+    Boolean retry = FALSE;
+
+    for (i = 0; i < CELLS; i++) old[i] = sGame.board[i];
+again:
+    for (i = 0; i < plan.oldN; i++) {
+        /* nach dem Aufraeumen liegt die Reihe woanders: ersten Stein suchen */
+        at = plan.old[i];
+        if (retry) for (k = 0; k < CELLS; k++) if (sGame.board[k] == old[at]) { at = k; break; }
+        for (; at < CELLS && sGame.board[at] != NO_CARD; at++) {
+            sGame.board[at] = NO_CARD;
+            if (at % COLS == COLS - 1) break;
+        }
+    }
+    for (i = src = 0; i < plan.resN; i++, src += n) {
+        n = plan.len[i];
+        at = NO_CARD;
+        for (k = 0; k < n && at == NO_CARD && !retry; k++) {    /* alter Platz? */
+            for (pos = 0; pos < CELLS && old[pos] != plan.tile[src + k]; pos++) ;
+            if (pos < CELLS && pos >= k && pos % COLS >= k && CanPlace(pos - k, n, 1)) at = pos - k;
+        }
+        if (at == NO_CARD) at = FindSpace(n);
+        if (at == NO_CARD) {
+            for (k = 0; k < CELLS; k++) sGame.board[k] = old[k];
+            if (retry || !Tidy()) {         /* auch aufgeraeumt zu voll */
+                for (k = 0; k < CELLS; k++) sGame.board[k] = old[k];
+                return FALSE;
+            }
+            retry = TRUE;
+            goto again;
+        }
+        for (k = 0; k < n; k++) sGame.board[at + k] = plan.tile[src + k];
+    }
+    for (i = 0; i < plan.handN; i++) {
+        for (j = 0; j < sGame.handN[p]; j++) {
+            if (sGame.hand[p][j] != plan.hand[i]) continue;
+            TakeOut(p, j);
+            break;
+        }
+    }
+    return TRUE;
+}
+
+#pragma code_seg()

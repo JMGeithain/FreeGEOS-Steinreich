@@ -1,0 +1,26 @@
+STEINREICH 1.0 FÜR FREEGEOS
+===========================
+
+Spiel mit Zahlensteinen nach Art von Rummy: Gruppen und Folgen legen,
+anlegen, den Tisch umbauen. Ein Mensch gegen einen bis drei Computer.
+
+INSTALLATION
+  STEINR.GEO in den Ordner WORLD der FreeGEOS-Installation kopieren und im
+  GeoManager "Steinreich" öffnen. STEINREC.GEO ist die Fehlerprüf-Version.
+
+BEDIENUNG
+  Stein ziehen                         legen, anlegen, umordnen
+  Steine anklicken, dann den Tisch     mehrere zusammen legen
+  Doppelklick auf einen Stein          legt ihn dort an, wo er passt
+  Eingabetaste                         Fertig
+  S oder Klick auf den Beutel          Stein ziehen, passen
+  Z oder Rücktaste, X                  Schritt zurück, ganzer Zug zurück
+  F, P                                 Steine ordnen, Tisch aufräumen
+  H                                    Tipp; noch einmal H führt ihn aus
+  Pfeile, Leertaste, Pfeil hoch        ansteuern, wählen, legen
+  R, N oder F2                         Statistik, neues Spiel
+  T, G, V                              Töne, Leben am Bach, volle Fenstergröße
+
+GEOS.INI  [Steinreich]  Spielstand, Statistik, Namen, Optionen
+
+2026 (c) by Möllerjaner - Johannes Möller, Syhra

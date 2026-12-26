@@ -1,0 +1,608 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Steinreich 1.0 fuer FreeGEOS
+ *  DATEI:     srlauf.goh  -  Aufteilung des Fensters, Bewegung
+ *
+ *  Die Regeln (srregel.goh) wissen nur, WO ein Stein ist: Beutel, Hand oder
+ *  Feld auf dem Tisch. Arrange() berechnet daraus fuer jeden Stein seinen
+ *  Platz im Fenster. Ist er woanders, fliegt er dorthin. So genuegt es, den
+ *  Spielstand zu aendern und Arrange() zu rufen; Austeilen, Ziehen, Legen
+ *  und Umbauen bewegen sich dann von selbst.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("MoveCode")
+
+/***********************************************************************
+ *              Plaetze auf dem Tisch
+ ***********************************************************************/
+
+/* Streifen eines Mitspielers (p = 1 ..) oben, nebeneinander */
+static void
+OppBox(word p, Box *b)
+{
+    sword w = bW / (sword) (sGame.num - 1);
+
+    b->l = w * (sword) (p - 1) + Z(1);
+    b->r = b->l + w - Z(2);
+    b->t = oppT;
+    b->b = oppT + Z(39);
+}
+
+/* Gesicht von Spieler p, ohne Huepfen */
+static void
+PortBox(word p, Box *b)
+{
+    if (p) {
+        OppBox(p, b);
+        b->l += Z(2);
+        b->t += Z(1);
+    } else {
+        b->l = Z(2);
+        b->t = rackT + (rackH - SPRH(SP_PORT)) / 2;
+    }
+    b->r = b->l + SPRW(SP_PORT);
+    b->b = b->t + SPRH(SP_PORT);
+}
+
+static void
+BagBox(Box *b)
+{
+    b->r = bW - Z(2);
+    b->l = b->r - SPRW(SP_BAG);
+    b->t = rackT + (rackH - SPRH(SP_BAG)) / 2;
+    b->b = b->t + SPRH(SP_BAG);
+}
+
+/* n Felder des Tisches ab Feld at */
+static void
+CellBox(word at, word n, Box *b)
+{
+    b->l = tabL + (sword) (at % COLS) * cellW;
+    b->t = tabT + (sword) (at / COLS) * cellH;
+    b->r = b->l + (sword) n * cellW - 1;
+    b->b = b->t + bigH;
+}
+
+/* So viele Steine stehen in der oberen Reihe der Bank; *step = Abstand */
+static word
+RackRow(sword *step)
+{
+    word n = sGame.handN[0], per = (word) (rackR - rackL) / (word) cellW;
+
+    *step = cellW;
+    if (n > 2 * per) {                          /* enger stellen */
+        per = (n + 1) / 2;
+        *step = (rackR - rackL - bigW) / (sword) (per - 1);
+    }
+    return per;
+}
+
+/* Ecke des Steins an Stelle i der eigenen Hand */
+static void
+RackPos(word i, sword *x, sword *y)
+{
+    sword step;
+    word  per = RackRow(&step);
+
+    *y = rackT + Z(3);
+    if (i >= per) {
+        i -= per;
+        *y += bigH + Z(3);
+    }
+    *x = rackL + (sword) i * step;
+}
+
+/***********************************************************************
+ *              Bewegung
+ ***********************************************************************/
+
+/* Von a nach b, t von d Schritten, mit sanftem Anfang und Ende */
+static sword
+Glide(sword a, sword b, word t, word d)
+{
+    sdword p = (sdword) t * 256 / d;
+    p = p * p / 256 * (768 - 2 * p) / 256;
+    return a + (sword) ((sdword) (b - a) * p / 256);
+}
+
+/* Wurfbahn: Hoehe h bei t von d Schritten */
+static sword
+Arc(sword h, word t, word d)
+{
+    return (sword) ((sdword) h * 4 * t * (d - t) / ((sdword) d * d));
+}
+
+/* Stein ohne Flug an sein Ziel setzen */
+static void
+Settle(Card *k)
+{
+    k->x = k->tx;
+    k->y = k->ty;
+    k->size = k->tsize;
+    k->face = k->tface;
+    k->moving = FALSE;
+    k->high = 0;
+    k->ang = 0;
+    k->dirty = TRUE;
+    if (k->hide) k->show = FALSE;
+}
+
+/***********************************************************************
+ *              Send
+ ***********************************************************************
+ * ZWECK:       Stein c soll an die Stelle x, y (Mitte, Punkte).
+ * PARAMETER:   big, up     gross, offen
+ *              hide        dort angekommen, verschwindet er (im Beutel)
+ * HINWEIS:     Ist er schon dort oder auf dem Weg, geschieht nichts.
+ ***********************************************************************/
+static void
+Send(byte c, sword x, sword y, Boolean big, Boolean up, Boolean hide)
+{
+    Card *k = &card[c];
+    word  size = big ? 256 : smallSize, face = up ? 256 : 0;
+    sword dx, dy;
+
+    x = FIX(x);
+    y = FIX(y);
+    k->hide = (byte) hide;
+    if (k->tx == x && k->ty == y && k->tsize == size && k->tface == face) {
+        if (!k->moving && k->show == hide) {
+            k->show = !hide;
+            k->dirty = TRUE;
+        }
+        return;
+    }
+    if (!k->show && hide) {                     /* sieht man nicht: ohne Flug */
+        k->tx = x;
+        k->ty = y;
+        k->tsize = size;
+        k->tface = face;
+        Settle(k);
+        return;
+    }
+    k->show = TRUE;
+    k->sx = k->x;
+    k->sy = k->y;
+    k->ssize = k->size;
+    k->sface = k->face;
+    k->tx = x;
+    k->ty = y;
+    k->tsize = size;
+    k->tface = face;
+    k->t = 0;
+    k->moving = TRUE;
+    k->dirty = TRUE;
+    dx = PIX(k->tx - k->sx);
+    dy = PIX(k->ty - k->sy);
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    /* kurze Wege: nur ruecken, nicht fliegen */
+    k->slide = (size == k->ssize && face == k->sface && dy < Z(20));
+    k->dur = k->slide ? 7 : 14;
+    if (sOpts & OPT_QUICK) k->dur = k->slide ? 5 : 8;
+    k->arc = k->slide ? 0 : (byte) (Z(14) + (dx + dy) / 24);
+    k->spin = k->slide ? 0 : (sbyte) ((PIX(k->tx - k->sx) > 0) ? 9 : -9);
+}
+
+/***********************************************************************
+ *              Arrange
+ ***********************************************************************
+ * ZWECK:       Jedem Stein seinen Platz geben und die Reihenfolge zum
+ *              Zeichnen (order) neu aufstellen: was spaeter kommt, liegt
+ *              oben.
+ * AUFGERUFEN:  nach jeder Aenderung des Spielstands und der Auswahl
+ ***********************************************************************/
+static void
+Arrange(void)
+{
+    word  p, i, n;
+    sword x, y, s;
+    byte  c;
+    Box   b;
+
+    orderN = 0;
+    BagBox(&b);
+    for (i = 0; i < sGame.pileN; i++) {
+        c = sGame.pile[i];
+        order[orderN++] = c;
+        Send(c, (b.l + b.r) / 2, b.t + Z(12), TRUE, FALSE, TRUE);
+    }
+    for (i = 0; i < CELLS; i++) {
+        c = sGame.board[i];
+        if (c == NO_CARD) continue;
+        order[orderN++] = c;
+        if (card[c].drag) continue;             /* haengt an der Maus */
+        CellBox(i, 1, &b);
+        Send(c, b.l + bigW / 2, b.t + bigH / 2, TRUE, TRUE, FALSE);
+    }
+    for (p = 1; p < sGame.num; p++) {           /* Mitspieler: kleine Reihe */
+        n = sGame.handN[p];
+        OppBox(p, &b);
+        x = b.l + Z(38);
+        s = smallW + 1;
+        if (n > 1 && (b.r - Z(23) - smallW - x) / (sword) (n - 1) < s) {
+            s = (b.r - Z(23) - smallW - x) / (sword) (n - 1);
+        }
+        x += smallW / 2;
+        for (i = 0; i < n; i++, x += s) {
+            order[orderN++] = sGame.hand[p][i];
+            Send(sGame.hand[p][i], x, (b.t + b.b) / 2, FALSE, sPhase >= PH_ROUND, FALSE);
+        }
+    }
+    for (i = 0; i < sGame.handN[0]; i++) {
+        c = sGame.hand[0][i];
+        order[orderN++] = c;
+        if (card[c].drag) continue;
+        RackPos(i, &x, &y);
+        if (card[c].sel) y -= Z(6);
+        else if (c == sNew || c == sHover) y -= Z(3);
+        Send(c, x + bigW / 2, y + bigH / 2, TRUE, TRUE, FALSE);
+    }
+}
+
+/* Alle Steine sofort an ihren Platz (neue Fenstergroesse) */
+static void
+SettleAll(void)
+{
+    word i;
+
+    Arrange();
+    for (i = 0; i < NUM_CARDS; i++) {
+        card[i].shown = FALSE;
+        Settle(&card[i]);
+    }
+}
+
+/* Einen Stein einen Schritt weiterbewegen */
+static void
+StepCard(Card *k)
+{
+    word t, d = k->dur;
+
+    if (!k->moving) return;
+    k->t++;
+    if (k->t <= 0) return;                      /* wartet noch */
+    t = (word) k->t;
+    if (t == 1 && !k->slide) SndSoft(SND_CARD);
+    if (t >= d) {
+        Settle(k);
+        return;
+    }
+    k->dirty = TRUE;
+    k->x = Glide(k->sx, k->tx, t, d);
+    k->y = Glide(k->sy, k->ty, t, d);
+    k->high = Arc(k->arc, t, d);
+    k->size = (word) Glide((sword) k->ssize, (sword) k->tsize, t, d) + (word) Arc(k->arc, t, d);
+    k->face = (word) Glide((sword) k->sface, (sword) k->tface, t, d);
+    k->ang = (sbyte) Arc(k->spin, t, d);
+}
+
+/* Fliegt noch ein Stein? */
+static Boolean
+CardsMoving(void)
+{
+    word i;
+    for (i = 0; i < NUM_CARDS; i++) if (card[i].moving && !card[i].slide) return TRUE;
+    return FALSE;
+}
+
+/***********************************************************************
+ *              Funkeln und Konfetti
+ ***********************************************************************/
+
+/* n Funken im Umkreis von r Punkten um x, y */
+static void
+Sparkle(sword x, sword y, sword r, word n)
+{
+    Bit *c;
+
+    for (c = bits; c < bits + NUM_BITS && n; c++) {
+        if (c->kind) continue;
+        c->kind = BIT_STAR;
+        c->x = FIX(x - r + (sword) Rnd(r * 2 + 1));
+        c->y = FIX(y - r + (sword) Rnd(r * 2 + 1));
+        c->vx = 0;
+        c->vy = -Z(4);
+        c->turn = Rnd(8);                       /* Verzoegerung */
+        c->spin = 14 + Rnd(10);                 /* Lebensdauer */
+        n--;
+    }
+}
+
+/* Konfetti faellt ueber das ganze Feld */
+static void
+Confetti(void)
+{
+    Bit *c;
+
+    for (c = bits; c < bits + NUM_BITS; c++) {
+        if (c->kind) continue;
+        c->kind = BIT_PAPER;
+        c->col = (byte) Rnd(4);
+        c->x = FIX((sword) Rnd(W - Z(8)));
+        c->y = -FIX((sword) Rnd(H / 2));        /* nach und nach */
+        c->vx = Z((sword) Rnd(33) - 16);
+        c->vy = Z(30 + Rnd(30));
+        c->turn = Rnd(32768U) * 2;
+        c->spin = 1800 + Rnd(4000);
+    }
+}
+
+static void
+StepBits(void)
+{
+    Bit *c;
+
+    for (c = bits; c < bits + NUM_BITS; c++) {
+        if (!c->kind) continue;
+        c->x += c->vx;
+        c->y += c->vy;
+        if (c->kind == BIT_STAR) {
+            if (++c->turn >= c->spin) c->kind = 0;
+            continue;
+        }
+        c->x += Wave(c->turn / 2, Z(40)) - Z(20);           /* schaukelt */
+        c->turn += c->spin;
+        if (c->y > FIX(H)) c->kind = 0;
+    }
+}
+
+/***********************************************************************
+ *              Gesichter
+ ***********************************************************************/
+
+/* Spieler p zeigt n Schritte lang die Miene mood und huepft dabei */
+static void
+Mood(word p, byte mood, word n, Boolean hop)
+{
+    face[p].mood = mood;
+    face[p].t = n;
+    face[p].hop = hop ? n : 0;
+    face[p].dirty = TRUE;
+}
+
+static void
+StepFaces(void)
+{
+    word  p;
+    Face *f;
+    sword up;
+
+    for (p = 0; p < sGame.num; p++) {
+        f = &face[p];
+        if (f->t) {
+            if (!--f->t) {
+                f->mood = FACE_NORMAL;
+                f->dirty = TRUE;
+            }
+        } else if ((sOpts & OPT_ALIVE) && Rnd(110) == 0) {
+            f->mood = FACE_BLINK;
+            f->t = 5;
+            f->dirty = TRUE;
+        }
+        up = 0;
+        if (f->hop) {
+            f->hop--;
+            up = Arc(Z(5), f->hop % 9, 9);
+        }
+        if (up != f->up) {
+            f->up = up;
+            f->dirty = TRUE;
+        }
+    }
+}
+
+/***********************************************************************
+ *              Am Bach: Tiere, Tuerme, Libelle, Glitzern
+ ***********************************************************************/
+
+/* Mitte des Tiers von Spieler p, Boden */
+static void
+AnimalPos(word p, sword *x, sword *y)
+{
+    word pitch = BACH_W / sGame.num;            /* einfache Punkte */
+
+    *x = bW + Z(pitch * p + pitch / 2 - 10);
+    *y = Z(156 - (p & 1) * 3);
+}
+
+/* Unterkante der Mitte von Turmstein i. Die Steine liegen etwas versetzt. */
+static void
+RockPos(word p, word i, sword *x, sword *y)
+{
+    static const sbyte aside[TOWER_MAX] = { 0, 1, -1, 1, 0 };
+    word k;
+
+    AnimalPos(p, x, y);
+    *x += Z(17 + aside[i]);
+    *y += Z(1);
+    for (k = 0; k < i; k++) *y -= SPRH(SP_ROCK + k) - Z(2);
+}
+
+/* So viele Steine liegen fest auf dem Turm (einer faellt vielleicht noch) */
+static word
+TowerSeen(word p)
+{
+    word n = sGame.tower[p];
+
+    if (p == sRockP && n) n--;
+    return (n > TOWER_MAX) ? TOWER_MAX : n;
+}
+
+#define FALL_STEPS  20                          /* so lange faellt ein Stein */
+#define FALL_ALL    30                          /* ... mit Nachfedern */
+
+/* Fallender Turmstein: Mitte und Unterkante */
+static void
+FallPos(sword *x, sword *y)
+{
+    sword y0;
+
+    RockPos(sRockP, sGame.tower[sRockP] - 1, x, y);
+    if (sRockT < FALL_STEPS) {                  /* immer schneller */
+        y0 = *y;
+        *y = (sword) ((sdword) y0 * sRockT * sRockT / (FALL_STEPS * FALL_STEPS));
+    } else *y -= Arc(Z(5), sRockT - FALL_STEPS, FALL_ALL - FALL_STEPS);
+}
+
+static void
+StepRock(void)
+{
+    sword x, y;
+
+    if (sRockP == NO_CARD || !sRockGo) return;
+    sRockT++;
+    sRockDirty = TRUE;
+    if (sRockT == FALL_STEPS) {
+        RockPos(sRockP, sGame.tower[sRockP] - 1, &x, &y);
+        Sparkle(x, y - Z(5), Z(12), 8);
+        Snd(SND_ROCK);
+        animal[sRockP].joy = 60;
+        Mood(sRockP, FACE_HAPPY, 60, TRUE);
+    }
+    if (sRockT >= FALL_ALL) sRockP = NO_CARD;   /* jetzt gehoert er zum Turm */
+}
+
+static void
+StepAnimals(void)
+{
+    word    p, fr;
+    sword   up;
+    Animal *a;
+
+    for (p = 0; p < sGame.num; p++) {
+        a = &animal[p];
+        fr = 0;
+        up = 0;
+        if (a->joy) {
+            a->joy--;
+            fr = 2;
+            up = Arc(Z(6), a->joy % 10, 10);
+        } else if (a->blink) {
+            a->blink--;
+            fr = 1;
+        } else if ((sOpts & OPT_ALIVE) && Rnd(140) == 0) a->blink = 5;
+        if (fr != a->frame || up != a->up) a->dirty = TRUE;
+        a->frame = (byte) fr;
+        a->up = up;
+    }
+}
+
+/* Die Libelle schwebt ueber dem Tier, das dran ist */
+static void
+StepFly(void)
+{
+    sword x, y, dx, dy;
+
+    AnimalPos(sGame.cur, &x, &y);
+    x += Z(4);
+    y -= Z(42);
+    if (sOpts & OPT_ALIVE) {
+        sFlyT++;
+        x += Wave(sFlyT * 700, Z(10));          /* sie steht nie ganz still */
+        y += Wave(sFlyT * 1100, Z(5));
+    }
+    dx = (FIX(x) - sFlyX) / 8;
+    dy = (FIX(y) - sFlyY) / 8;
+    sFlyFast = (dx > 12 || dx < -12 || dy > 12 || dy < -12);
+    if (!dx && !dy && !(sOpts & OPT_ALIVE)) return;
+    sFlyX += dx;
+    sFlyY += dy;
+    if ((sFlyT & 3) == 0) sFlyFrame ^= 1;
+    sFlyDirty = TRUE;
+}
+
+/* Glitzern: Stellen auf dem Wasser, einfache Punkte im Bild */
+static const byte glintX[10] = { 110, 126, 118, 84, 66, 90, 54, 26, 40, 72 };
+static const byte glintY[10] = {  84,  92, 102, 104, 109, 126, 113, 135, 127, 131 };
+
+static void
+StepGlints(void)
+{
+    word   i;
+    Glint *g;
+
+    for (i = 0; i < NUM_GLINT; i++) {
+        g = &glint[i];
+        if (g->t) {
+            if (--g->t % 6 == 0) g->dirty = TRUE;
+            continue;
+        }
+        if (!(sOpts & OPT_ALIVE) || g->dirty || Rnd(24)) continue;
+        g->spot = (byte) Rnd(sizeof(glintX));
+        g->t = 24;                              /* vier Bilder zu 6 Schritten */
+        g->dirty = TRUE;
+    }
+}
+
+/***********************************************************************
+ *              Layout
+ ***********************************************************************
+ * ZWECK:       Alles nach der Fenstergroesse W x H einteilen: Massstab,
+ *              Bach, Mitspieler, Tisch, Bank, Tafel. Fliegende Steine
+ *              springen dabei an ihr Ziel.
+ * AUFGERUFEN:  TakeSize und NewGame
+ ***********************************************************************/
+static void
+Layout(void)
+{
+    word  i;
+    sword room;
+
+    sLaidW = W;
+    sLaidH = H;
+    i = sz;
+    /* der groesste Massstab, bei dem das Raster und alles andere passt */
+    for (sz = 4; sz > 2; sz--) {
+        if (W - Z(BACH_W) - 8 >= COLS * (Z(22) + 1) && H >= ROWS * Z(32) + Z(39 + 71 + 8)) break;
+    }
+    if (i != sz) CanvasFree();                  /* der Steinblock passt nicht mehr */
+
+    bigW = SPRW(SP_BIG);
+    bigH = SPRH(SP_BIG);
+    smallW = SPRW(SP_SMALL);
+    smallH = SPRH(SP_SMALL);
+    smallSize = (word) smallW * 256 / (word) bigW;
+
+    bW = (W - Z(BACH_W)) & ~7;
+    bachB = Z(BACH_H);
+
+    /* von oben: Mitspieler, Tisch, Bank */
+    oppT = Z(1);
+    rackH = 2 * bigH + Z(11);
+    rackT = H - rackH - Z(2);
+    rackL = Z(41);
+    rackR = bW - Z(47);
+    cellW = bigW + 1;
+    room = rackT - oppT - Z(39) - Z(3);
+    cellH = room / ROWS;
+    if (cellH > bigH + Z(7)) cellH = bigH + Z(7);
+    tabL = (bW - COLS * cellW) / 2;
+    tabT = oppT + Z(39) + Z(1) + (room - ROWS * cellH) / 2 + (cellH - bigH) / 2;
+
+    /* Seitentafel: Spieler, Runde, Mitteilung, Knoepfe */
+    btnT = H - Z(18 * 3 + 3);
+    listH = (btnT - bachB - Z(68)) / (sword) sGame.num;
+    if (listH > Z(20)) listH = Z(20);
+
+    pnl = ((bW - Z(PANEL_W)) / 2) & ~7;
+    if (pnl < 0) pnl = 0;
+    pnr = (pnl + Z(PANEL_W)) & ~7;
+    pnt = (H - Z(PANEL_H)) / 2;
+    if (pnt < 0) pnt = 0;
+    pnb = pnt + Z(PANEL_H);
+
+    for (i = 0; i < NUM_BITS; i++) bits[i].kind = bits[i].shown = 0;
+    for (i = 0; i < NUM_CARDS; i++) card[i].drag = FALSE;
+    sDragN = 0;
+    sDropAt = NO_CARD;
+    sDrag = NO_CARD;
+    sTmpKey = 0xffff;
+    sFlyX = FIX(bW + Z(60));                    /* sie fliegt gleich hin */
+    sFlyY = FIX(Z(60));
+    SettleAll();
+    sFull = TRUE;
+}
+
+#pragma code_seg()
