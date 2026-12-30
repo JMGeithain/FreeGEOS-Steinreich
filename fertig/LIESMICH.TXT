@@ -1,12 +1,17 @@
-STEINREICH 1.1 FÜR FREEGEOS
+STEINREICH 1.1.3 FšR FREEGEOS
 ===========================
+
+NEU IN 1.1.3
+  Schraffur im Info-Fenster behoben: Dem Logo fehlte
+  die Endemarke GSEndString(). Sonst unver„ndert.
+  Von Johannes best„tigt und hochgeladen.
 
 Spiel mit Zahlensteinen nach Art von Rummy: Gruppen und Folgen legen,
 anlegen, den Tisch umbauen. Ein Mensch gegen einen bis drei Computer.
 
 INSTALLATION
   STEINR.GEO in den Ordner WORLD der FreeGEOS-Installation kopieren und im
-  GeoManager "Steinreich" öffnen. STEINREC.GEO ist die Fehlerprüf-Version.
+  GeoManager "Steinreich" ”ffnen. STEINREC.GEO ist die Fehlerprf-Version.
 
 BEDIENUNG
   Stein ziehen                         legen, anlegen, umordnen
@@ -14,14 +19,19 @@ BEDIENUNG
   Doppelklick auf einen Stein          legt ihn dort an, wo er passt
   Eingabetaste                         Fertig
   S oder Klick auf den Beutel          Stein ziehen, passen
-  Z oder Rücktaste, X                  Schritt zurück, ganzer Zug zurück
-  F, P                                 Steine ordnen, Tisch aufräumen
-  H                                    Tipp; noch einmal H führt ihn aus
-  Pfeile, Leertaste, Pfeil hoch        ansteuern, wählen, legen
+  Z oder Rcktaste, X                  Schritt zurck, ganzer Zug zurck
+  F, P                                 Steine ordnen, Tisch aufr„umen
+  H                                    Tipp; noch einmal H fhrt ihn aus
+  Pfeile, Leertaste, Pfeil hoch        ansteuern, w„hlen, legen
   R, N oder F2                         Statistik, neues Spiel
-  T, G, V                              Töne, Leben am Bach, volle Fenstergröße
+  T, G, V                              T”ne, Leben am Bach, volle Fenstergr”áe
+  F1                                   Hilfe ”ffnen (auch Fragezeichen)
 
 USERDATA\STEINR.DAT     Spielstand, Statistik und Namen
 GEOS.INI  [Steinreich]  Optionen
 
-2026 (c) by Möllerjaner - Johannes Möller, Syhra
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
+2026 (c) by M”llerjaner - Johannes M”ller, Syhra
+
+HILFE: STEINRH.000 (Steinreich Hilfe) aus fertig\ nach USERDATA\HELP
+  kopieren, F1 oder das Fragezeichen ”ffnet die Hilfe.
