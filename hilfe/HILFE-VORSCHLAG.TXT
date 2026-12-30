@@ -1,21 +1,44 @@
-STEINREICH HILFE  (Vorschlag, Text fr GeoWrite; Kontext "TOC")
+Vorschlag fr die Hilfedatei "Steinreich Hilfe" (USERDATA\HELP)
+Das Programm ruft den Kontext TOC auf ("?" in der Titelleiste und F1).
+Die brigen Kontexte sind die Themen der Inhaltsseite.
+
+--- Kontext: TOC ---
+
+STEINREICH
 
 WORUM GEHT ES?
+
 Werde deine Steine los! Wer zuerst keine mehr hat, gewinnt die Runde und
 bekommt einen Kiesel auf seinen Turm am Bach. Wessen Turm zuerst fertig
 ist, der ist steinreich.
 
+Themen:
+
+- Legen
+- Zug
+- Ende
+- Tipps
+
+Ein Klick auf ein Thema ”ffnet seine Seite.
+
+--- Kontext: Legen ---
+
 WAS DARF ICH LEGEN?
+
 Gruppe: drei oder vier gleiche Zahlen, jede in einer anderen Farbe.
 Folge: drei oder mehr Zahlen hintereinander, alle in einer Farbe.
 Der Glcksk„fer ersetzt jeden Stein.
 
 DIE ERSTAUSLAGE
+
 Beim ersten Mal mssen deine Reihen zusammen wenigstens 30 Punkte z„hlen,
 und sie drfen nur aus eigenen Steinen bestehen. Rechts siehst du, wie weit
 du bist.
 
+--- Kontext: Zug ---
+
 EIN ZUG
+
 Nach der Erstauslage darfst du ab dem n„chsten Zug berall anlegen und alles
 umbauen, was auf dem Tisch liegt. Zieh die Steine einfach mit der Maus. Ein
 roter Strich heiát: Diese Reihe stimmt noch nicht. Ist kein Strich mehr rot,
@@ -23,18 +46,26 @@ klick auf "Fertig". Hast du dich verrannt, hilft "Zurck".
 Geht nichts, klick auf "Ziehen" oder auf den Beutel.
 
 SCHNELLER LEGEN
+
 Klick mehrere Steine an und dann auf den Tisch. Ein Doppelklick legt einen
 Stein dort an, wo er passt.
 
 TIPP
+
 "Tipp" zeigt dir einen Zug. Noch ein Klick darauf fhrt ihn aus.
 
+--- Kontext: Ende ---
+
 ENDE DER RUNDE
+
 Der Gewinner bekommt als Punkte, was die anderen noch auf der Bank haben;
 ein K„fer z„hlt 30. Ist der Beutel leer und kann keiner mehr, gewinnt der
 kleinste Rest.
 
+--- Kontext: Tipps ---
+
 KLEINE TIPPS ZUM GEWINNEN
+
 Behalte den K„fer fr den Schluss, aber nicht zu lange. Aus Vierergruppen
 und langen Folgen kannst du Steine herausnehmen, ohne dass sie ungltig
 werden.
