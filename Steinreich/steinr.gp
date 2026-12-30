@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
+#  PROJEKT:   Steinreich 1.1.3 fuer FreeGEOS
 #  DATEI:     steinr.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################

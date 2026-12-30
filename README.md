@@ -1,5 +1,9 @@
 # Steinreich für FreeGEOS
 
+**Version 1.1.3 (30. Dezember 2026):** Ursache der Schraffur im Info-Fenster behoben: Der GString des Info-Logos fehlte die Endemarke `GSEndString()` (die Programmsymbole hatten sie schon). Nur diese eine Zeile im Logo plus Versionsnummer geändert, sonst unverändert. Die Zeile „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“ steht weiterhin im Info-Fenster. Von Johannes bestätigt („alles funktioniert“) und hochgeladen.
+
+Version 1.1.2 (28. Dezember 2026): Im Info-Fenster steht jetzt „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“; sonst unverändert.
+
 Ein Spiel mit Zahlensteinen nach Art von Rummy: Gruppen und Folgen legen, an
 fremde Reihen anbauen, den ganzen Tisch umbauen. Du bist der Biber und spielst
 gegen Otter, Waschbär und Frosch (einen bis drei Computer, drei Stärken). Wer
@@ -16,6 +20,10 @@ zuerst fertig ist, der ist steinreich.
 
 `fertig/steinr.geo` in den Ordner `WORLD` kopieren und **Steinreich** öffnen.
 `steinrec.geo` ist die Fehlerprüf-Version.
+`fertig/STEINRH.000` (»Steinreich Hilfe«) in den Ordner `USERDATA\HELP`
+kopieren; F1 oder das Fragezeichen in der Titelleiste öffnet die Hilfe
+(Themen Legen, Zug, Ende und Tipps). Nur eine Sprachfassung mit demselben
+Langnamen darf dort liegen.
 
 ## Regeln
 
@@ -52,6 +60,7 @@ Glückskäfer. Jeder bekommt 14.
 | P | Tisch aufräumen |
 | Pfeile links/rechts, Leertaste, Pfeil hoch | Stein ansteuern, wählen, legen |
 | R, T, G, V, N oder F2 | Statistik, Töne, Leben am Bach, volle Fenstergröße, neues Spiel |
+| F1, Fragezeichen | Hilfe öffnen |
 
 Der Strich unter einem Stein zeigt, wer ihn zuletzt gelegt hat. Rot heißt: Diese
 Reihe stimmt noch nicht.
@@ -99,6 +108,19 @@ nach.
 
 ## Änderungen
 
+- 1.1.1 (26. Dezember 2026): Echte GeoWrite-Hilfe `fertig/STEINRH.000`
+  (»Steinreich Hilfe«, Berkeley-Systemschrift, Themen Legen, Zug, Ende und
+  Tipps, aus `hilfe/HILFE-VORSCHLAG.TXT` erzeugt, gehört nach
+  `USERDATA\HELP`). F1 löst die Hilfe nicht mehr selbst per
+  `HelpSendHelpNotification()` aus – diese Routine alloziert zuerst ihren
+  Block (bewegliche Ressourcen können dabei wandern) und kopiert die
+  Text-Literale erst danach über die alten Zeiger, was bei GeoWeihnacht 1.3
+  mit KR-09 abstürzte, sobald die Hilfedatei installiert war. F1 geht jetzt
+  als `MSG_META_BRING_UP_HELP` ans Hauptfenster, und die Oberfläche öffnet
+  die Hilfe über `ATTR_GEN_HELP_FILE` (Programmobjekt) und
+  `ATTR_GEN_HELP_CONTEXT "TOC"` (Hauptfenster und Ansicht) – derselbe Weg
+  wie der Fragezeichen-Knopf, kein Doppel-Öffnen. Nur lokal gebaut und in
+  Basebox geprüft (`bilder/hilfe-f1.png`, farbkorrigiert), von Johannes bestätigt und hochgeladen.
 - 1.1: Spielstand, Statistik und Namen stehen nicht mehr in der `GEOS.INI`, sondern in `USERDATA\STEINR.DAT`. Die
   `GEOS.INI` darf höchstens 25 000 Bytes groß werden, sonst startet FreeGEOS nicht.
   Alte Einträge ziehen beim ersten Start von selbst um.

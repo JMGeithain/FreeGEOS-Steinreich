@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Steinreich 1.1 fuer FreeGEOS
+ *  PROJEKT:   Steinreich 1.1.3 fuer FreeGEOS
  *  DATEI:     steinr.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
  *
  *  Spiel mit Zahlensteinen nach Art von Rummy, fuer einen Menschen und ein
@@ -327,17 +327,22 @@
 @object GenInteractionClass SRAboutDialog = {
     GI_visMoniker = "Info \237ber Steinreich";
     GI_comp = @SRAboutLine1, @SRAboutLine2, @SRAboutLogoGlyph,
-              @SRAboutLine4, @SRAboutLine5, @SRAboutOK;
+              @SRAboutLine4, @SRAboutLine5, @SRAboutLine6, @SRAboutOK;
     GII_visibility = GIV_DIALOG;
     GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
     HINT_CENTER_CHILDREN_HORIZONTALLY;
     HINT_MINIMUM_SIZE = { SST_PIXELS | 200, 0, 0 };     /* ganzer Titel */
 }
 @object GenGlyphClass SRAboutLine1 = { GI_visMoniker = "Steinreich"; }
-@object GenGlyphClass SRAboutLine2 = { GI_visMoniker = "Version 1.1"; }
+@object GenGlyphClass SRAboutLine2 = { GI_visMoniker = "Version 1.1.3"; }
 @object GenGlyphClass SRAboutLogoGlyph = { GI_visMoniker = list { @SRAboutLogo }; }
 @object GenGlyphClass SRAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass SRAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* KI-Zeile (Johannes, 28. Dezember 2026): In jedem Info-Fenster steht
+ * jetzt woertlich, dass das Programm mit Hilfe von KI entstanden ist.
+ * Sie steht als letzte Textzeile vor dem OK-Knopf; Logo, die uebrigen
+ * Info-Zeilen und ESC/OK bleiben unveraendert. */
+@object GenGlyphClass SRAboutLine6 = { GI_visMoniker = "Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)"; }
 /* VMO_CANCEL: auch Esc schliesst das Fenster */
 @object GenTriggerClass SRAboutOK = {
     GI_visMoniker = @VMO_CANCEL, "OK";
@@ -579,6 +584,10 @@
     HINT_MINIMUM_SIZE = { SST_PIXELS | MIN_W, SST_PIXELS | MIN_H, 0 };
     HINT_DEFAULT_FOCUS;
     HINT_DEFAULT_TARGET;
+    /* Hilfe-Kontext auch hier (1.1.1), nicht nur am Hauptfenster:
+     * Die Ansicht hat den Tastaturfokus, und die Oberflaeche sucht
+     * den Kontext am fokussierten Objekt, wenn F1 kommt. */
+    ATTR_GEN_HELP_CONTEXT = "TOC";
 }
 
 @end Interface;
@@ -1026,14 +1035,37 @@ FieldInvalid(void)
 }
 
 /* Taste gedrueckt oder losgelassen: ohne Alt/Strg zuerst dem Spielfeld
- * anbieten. Was es nicht kennt, bekommt die Oberklasse (Menuekuerzel). */
+ * anbieten. Was es nicht kennt, bekommt die Oberklasse (Menuekuerzel).
+ * Ausnahme F1 (1.1.1): Das Spielfeld meldet sie als unbehandelt,
+ * und hier geht sie als MSG_META_BRING_UP_HELP ans Hauptfenster. So
+ * oeffnet allein die Oberflaeche die Hilfe ueber ATTR_GEN_HELP_FILE
+ * (Programmobjekt) und ATTR_GEN_HELP_CONTEXT "TOC" (Hauptfenster
+ * und Ansicht) - derselbe Weg wie der Fragezeichen-Knopf, ohne
+ * Textzeiger aus diesem Programm und ohne Doppel-Oeffnen. Nur der
+ * erste Druck zaehlt, Wiederholung und Loslassen werden geschluckt;
+ * Alt- und Strg-F1 bleiben Menuekuerzel der Oberklasse. */
 @method SRContentClass, MSG_META_KBD_CHAR
 {
     if (!(flags & CF_STATE_KEY) &&
         !((flags >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))) {
         if (@call SRField::MSG_SRF_KEY(character, flags)) return;
+        if ((character >> 8) == CS_CONTROL && (byte) character == VC_F1) {
+            if (flags & CF_FIRST_PRESS)
+                @send SRPrimary::MSG_META_BRING_UP_HELP();
+            return;
+        }
     }
     @callsuper();
+}
+
+/* Hilfe aufrufen (1.1.1): Hat die Ansicht den Fokus, faengt die
+ * Oberflaeche F1 selbst ab und schickt diese Nachricht an den
+ * Inhalt statt der Taste. Ohne eigenen Handler verpuffte sie.
+ * Darum ans Hauptfenster weiterreichen, wo die Oberflaeche die
+ * Hilfe ueber die Hilfe-Attribute oeffnet (siehe oben). */
+@method SRContentClass, MSG_META_BRING_UP_HELP
+{
+    @send SRPrimary::MSG_META_BRING_UP_HELP();
 }
 
 /***********************************************************************
@@ -1201,8 +1233,24 @@ Fullscreen(void)
                 Arrange();
             } else used = FALSE;
             break;
-        case VC_F1:     HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
-                        break;
+        case VC_F1:
+            /* Hilfe NICHT selbst ausloesen (1.1.1): Bis 1.1 stand
+             * hier HelpSendHelpNotification() mit den Literalen
+             * "TOC" und HELP_FILE. Diese Routine alloziert zuerst
+             * ihren Benachrichtigungs-Block - dabei koennen
+             * bewegliche Ressourcen verschoben werden - und
+             * kopiert die Texte erst danach ueber die alten
+             * Zeiger; sie zeigen dann ins Leere (bei GeoWeihnacht
+             * 1.3 stuerzte F1 so mit KR-09 ab, sobald die
+             * Hilfedatei installiert war). Der Fragezeichen-Knopf
+             * ging immer, weil die Oberflaeche die Hilfe selbst
+             * oeffnet. Darum F1 als unbehandelt melden (FALSE):
+             * MSG_META_KBD_CHAR im Inhalt schickt dem Haupt-
+             * fenster dann MSG_META_BRING_UP_HELP, und die
+             * Oberflaeche findet ueber ATTR_GEN_HELP_CONTEXT
+             * "TOC" und ATTR_GEN_HELP_FILE dieselbe Hilfe. */
+            used = FALSE;
+            break;
         case VC_F2:     @send SRField::MSG_SRF_ASK_NEW(); break;
         default:        used = FALSE;
         }
